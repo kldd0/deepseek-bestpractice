@@ -20,7 +20,7 @@ import sys
 
 from helpers import BIN, RepoCase, git, session_record_for, sid
 
-from claude_bestpractice import plan, sessions
+from claude_bestpractice import plan, sessions, worktree
 from claude_bestpractice.gitctx import resolve
 
 ANOTHER_PROCESS = 1
@@ -85,6 +85,12 @@ class HandTreeCase(RepoCase):
         self.assertNotEqual("deny", self.hook_decision(allowed), self.hook_reason(allowed))
         (self.hand / "src" / "draft.py").write_text("half = 1\n", encoding="utf-8")
 
+    def expect_movable(self):
+        """Without procfs only a registered tree is eligible for the positive move cases."""
+        if not os.path.isdir("/proc"):
+            worktree.record(resolve(self.repo), self.hand.name, str(self.hand.resolve()),
+                            "feat/proj-topic", trusted=False)
+
     def restarted(self):
         """Every record names a process that is gone, and Claude Code resumed the chat in the
         main checkout, as it does when it declines to re-enter a tree."""
@@ -122,6 +128,7 @@ class TestTheChatComesBackAfterItsMachineRestarted(HandTreeCase):
 
     def test_entering_it_moves_it_home_and_the_entry_after_asks_nobody(self):
         self.working_in_the_hand_tree()
+        self.expect_movable()
         self.restarted()
         moved = self.enter(self.hand)
         self.assertEqual("deny", self.hook_decision(moved))
@@ -136,6 +143,7 @@ class TestTheChatComesBackAfterItsMachineRestarted(HandTreeCase):
 
     def test_its_card_is_its_own_in_the_tree_it_moved_to(self):
         self.working_in_the_hand_tree()
+        self.expect_movable()
         self.restarted()
         self.enter(self.hand)
         again = self.write_in(self.home)
@@ -150,6 +158,7 @@ class TestALiveSessionsTreeMovesWithItsIdentity(HandTreeCase):
 
     def test_the_record_and_the_card_follow_the_tree(self):
         self.working_in_the_hand_tree()
+        self.expect_movable()
         old = sid(self.hand, "S")
         self.enter(self.hand)
         ctx = resolve(self.repo)
@@ -165,6 +174,15 @@ class TestWhatKeepsATreeWhereItIs(HandTreeCase):
         self.assertNotEqual("deny", self.hook_decision(proc), self.hook_reason(proc))
         self.assertTrue(self.hand.is_dir())
         self.assertFalse(self.home.exists())
+
+    def test_manual_tree_is_not_moved_without_process_visibility(self):
+        self.working_in_the_hand_tree()
+        result = self.enter(self.hand)
+        if os.path.isdir("/proc"):
+            self.assertTrue(self.home.is_dir(), self.hook_reason(result))
+        else:
+            self.assert_left_alone(result)
+            self.assertEqual("half = 1\n", (self.hand / "src" / "draft.py").read_text())
 
     def test_another_chats_live_session_in_it(self):
         self.pin(self.hand, ANOTHER_PROCESS, raw_id="B")
