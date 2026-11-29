@@ -17,8 +17,14 @@ one more thing between a change and knowing whether it broke something.
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import select
+import signal
 import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack, closing, suppress
 import sys
 import time
 from pathlib import Path
@@ -102,21 +108,205 @@ def run(bucket: list[str]) -> subprocess.Popen:
     )
 
 
+def _clock() -> float:
+    # An explicitly shared clock, including on macOS with Python 3.9.
+    return time.clock_gettime(time.CLOCK_MONOTONIC)
+
+
+def _bounded_worker(fd: int, name: str) -> int:
+    import unittest
+
+    def phase(label: str) -> None:
+        os.write(fd, (json.dumps((_clock(), label)) + "\n").encode("ascii"))
+
+    class Result(unittest.TextTestResult):
+        def startTest(self, test):
+            phase(str(test))
+            super().startTest(test)
+
+        def stopTest(self, test):
+            super().stopTest(test)
+            phase("class/module fixtures")
+
+    class Runner(unittest.TextTestRunner):
+        resultclass = Result
+
+        def run(self, suite):
+            phase("class/module fixtures")
+            return super().run(suite)
+
+    # Match `python -m unittest`: the suite still owns discovery, ordering and fixtures.
+    sys.path.insert(0, os.getcwd())
+    program = unittest.main(module=None, argv=["unittest", "-v", name],
+                            testRunner=Runner, exit=False)
+    phase("worker shutdown")
+    return int(not program.result.wasSuccessful())
+
+
+def _watch_exit(pid, stack):
+    # Neither backend reaps the child: keep its PID reserved through group cleanup.
+    if hasattr(os, "waitid"):
+        return lambda: os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
+    # Older macOS Pythons expose EVFILT_PROC but not waitid.
+    queue = stack.enter_context(closing(select.kqueue()))
+    event = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD,
+                          fflags=select.KQ_NOTE_EXIT)
+    try:
+        queue.control([event], 0, 0)
+    except ProcessLookupError:
+        # If the child exited before registration, Darwin doesn't attach the filter.
+        return lambda: True
+
+    finished = False
+
+    def exited():
+        nonlocal finished
+        finished = finished or bool(queue.control(None, 1, 0))
+        return finished
+
+    return exited
+
+
+def _expired_phase(exited, fd, started, seconds, stopping):
+    deadline, phase = started + seconds, "loading tests"
+    offset = 0
+    while not stopping():
+        finished = exited()
+        now = _clock()
+        records = os.pread(fd, os.fstat(fd).st_size - offset, offset)
+        for record in records.split(b"\n")[:-1]:
+            stamp, label = json.loads(record)
+            if stamp >= deadline:
+                return phase
+            deadline, phase = stamp + seconds, label
+            offset += len(record) + 1
+        if finished:
+            return None
+        if now >= deadline:
+            return phase
+        time.sleep(min(0.02, deadline - now))
+    return None
+
+
+def _kill_group(proc, exited):
+    # The group's normal git/hook descendants may still exist after its leader exits.
+    with suppress(ProcessLookupError):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except PermissionError:
+            # macOS can report EPERM when there are only zombies left to signal.
+            if not exited():
+                raise
+
+
+def bounded_module(name: str, seconds: float, stopping=lambda: False) -> tuple[int, str]:
+    """Watch a fresh deadline for each test, and another for each gap outside tests."""
+    with tempfile.TemporaryFile() as log, tempfile.TemporaryFile() as progress, ExitStack() as stack:
+        if stopping():
+            return 0, ""
+        started = _clock()
+        fd = progress.fileno()
+        proc = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(Path(__file__).resolve()),
+             "--bounded-worker", str(fd), name],
+            cwd=ROOT, env=shard_env(), start_new_session=True, pass_fds=(fd,),
+            stdout=log, stderr=subprocess.STDOUT,
+        )
+        exited = lambda: False
+        try:
+            exited = _watch_exit(proc.pid, stack)
+            phase = _expired_phase(exited, fd, started, seconds, stopping)
+        finally:
+            _kill_group(proc, exited)
+            status = proc.wait()
+        if not status and phase is None:
+            return 0, ""
+        log.seek(max(0, log.tell() - 8192))
+        output = log.read(8192).decode("utf-8", errors="replace")
+        if phase is not None:
+            return 124, f"Deadline exceeded during {phase} ({seconds:g}s)\n" + output
+        return status, output
+
+
+def _report_results(pending, size, stopping):
+    failed = False
+    for i, future in enumerate(as_completed(pending), 1):
+        if stopping():
+            break
+        status, output = future.result()
+        result = "TIMEOUT" if status == 124 else "FAIL" if status else "OK"
+        print(f"[{i}/{size}] {pending[future]}: {result}", flush=True)
+        if status:
+            failed = True
+            print(output, file=sys.stderr, flush=True)
+    return int(failed)
+
+
+def _bounded_pool(modules, jobs, minutes, interrupted):
+    abort = False
+
+    def stopping():
+        return abort or interrupted()
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        pending = {}
+        try:
+            for name, _ in sorted(modules, key=lambda item: -item[1]):
+                if stopping():
+                    break
+                pending[pool.submit(bounded_module, name, minutes * 60, stopping)] = name
+            return _report_results(pending, len(modules), stopping)
+        finally:
+            abort = True
+            for future in pending:
+                future.cancel()
+
+
+def bounded_run(modules: list[tuple[str, int]], jobs: int, minutes: int) -> int:
+    """Publish results as groups finish; interrupt workers before joining the pool."""
+    interrupted = 0
+
+    def stop(signum, _frame):
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = signum
+
+    signals = (signal.SIGINT, signal.SIGTERM)
+    previous = {sig: signal.signal(sig, stop) for sig in signals}
+    try:
+        status = _bounded_pool(modules, jobs, minutes, lambda: interrupted)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    return 128 + interrupted if interrupted else status
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "-j", type=int, default=default_shards(),
         help="shards to run at once (default: twice the cores, capped at 8)",
     )
+    parser.add_argument("--minutes", type=int, choices=(10, 20),
+                        help="POSIX: wall-clock limit per test and per loading/fixture gap")
     args = parser.parse_args()
+    if args.minutes and (os.name != "posix" or args.j < 1):
+        parser.error("bounded groups need POSIX and at least one worker")
 
     modules = [(p.stem, weight(p)) for p in sorted(TESTS.glob("test_*.py"))]
     if not modules:
         print("no test modules found", file=sys.stderr)
         return 1
 
+    if args.minutes:
+        return bounded_run(modules, args.j, args.minutes)
+    return unbounded_run(modules, args.j)
+
+
+def unbounded_run(modules: list[tuple[str, int]], jobs: int) -> int:
     started = time.time()
-    running = [(bucket, run(bucket)) for bucket in shards(modules, max(1, args.j))]
+    running = [(bucket, run(bucket)) for bucket in shards(modules, max(1, jobs))]
     failed: list[tuple[list[str], str]] = []
     for bucket, proc in running:
         output = proc.communicate()[0] or ""
@@ -139,4 +329,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--bounded-worker":
+        sys.exit(_bounded_worker(int(sys.argv[2]), sys.argv[3]))
     sys.exit(main())
