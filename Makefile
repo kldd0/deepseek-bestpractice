@@ -31,6 +31,11 @@ test-dsh:
 smoke-dsh:
 	@node tools/dsh-smoke.cjs
 
+.PHONY: check-dsh
+# Release decisions must exercise the published host. Keep the full shared regression;
+# only the host-specific marketplace validator and doctor are replaced.
+check-dsh: lint docs slop polyglot knowledge skills shipped test-dsh smoke-dsh test budget
+
 check: lint docs slop polyglot knowledge skills shipped manifests test test-dsh doctor budget
 	@echo ""
 	@echo "check: all green"
@@ -93,7 +98,7 @@ test-fast: needs-pytest
 
 # The edit loop's whole gate: every cheap check (2s together) plus the sharded suite.
 # `check` stays what decides — this is what you run twenty times before you get there.
-check-fast: lint docs slop polyglot knowledge skills shipped test-fast
+check-fast: lint docs slop polyglot knowledge skills shipped test-dsh test-fast
 	@echo ""
 	@echo "check-fast: green — 'make check' is still what decides"
 

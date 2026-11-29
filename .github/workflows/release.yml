@@ -83,9 +83,12 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Prove it before publishing it
+      - uses: ./.github/actions/setup-dsh
         if: steps.existing.outputs.release == 'no'
-        run: make check
+
+      - name: Prove the DeepSeek Harness release
+        if: steps.existing.outputs.release == 'no'
+        run: make check-dsh
 
       - name: Notes, or refuse
         if: steps.existing.outputs.release == 'no'

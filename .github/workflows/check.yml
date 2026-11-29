@@ -86,11 +86,13 @@ jobs:
         with:
           node-version: '24'
 
+      - uses: ./.github/actions/setup-dsh
+
       - name: DSH adapter contracts
         run: make test-dsh
 
-      - name: Doctor
-        run: make doctor
+      - name: DeepSeek Harness doctor and guarded SDK dispatch
+        run: make smoke-dsh
 
       - name: Budget
         run: make budget

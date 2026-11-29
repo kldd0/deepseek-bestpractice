@@ -1,0 +1,13 @@
+name: Install DeepSeek Harness for integration tests
+description: Install the tested host in runner temp without modifying a user profile
+runs:
+  using: composite
+  steps:
+    - name: Install pinned DSH runtime
+      shell: bash
+      run: |
+        set -eu
+        prefix="$RUNNER_TEMP/bp-dsh-runtime"
+        npm install --prefix "$prefix" --no-audit --no-fund --no-package-lock @deepseek-ai/dsh@0.2.2-rc.5
+        echo "DSH_INSTALL_DIR=$prefix/node_modules/@deepseek-ai/dsh" >> "$GITHUB_ENV"
+        echo "DSH_NODE_EXECUTABLE=$(command -v node)" >> "$GITHUB_ENV"
