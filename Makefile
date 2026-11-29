@@ -7,6 +7,7 @@ help:
 	@echo "make test    - unit and end-to-end tests, one process (this is the gate)"
 	@echo "make test-fast - the same tests across shards, for the edit loop only"
 	@echo "make check-fast - every cheap check plus the sharded suite (~2 min, not the gate)"
+	@echo "make test-dsh - DSH adapter contracts (Node 22+); smoke-dsh - installed Harness integration"
 	@echo "make doctor  - prove each gate fires by attempting a known-bad action"
 	@echo "make lint    - syntax check and the stdlib-only constraint"
 	@echo "make docs    - the LLM-first documentation gate"
@@ -22,7 +23,15 @@ help:
 
 # One definition of done, identical in every session, with no --no-verify path.
 # Eight parallel sessions must not converge on eight notions of finished.
-check: lint docs slop polyglot knowledge skills shipped manifests test doctor budget
+.PHONY: test-dsh smoke-dsh
+# Dependency-free adapter tests. smoke-dsh additionally requires a local DSH installation.
+test-dsh:
+	@node --test tests-dsh/*.test.js
+
+smoke-dsh:
+	@node tools/dsh-smoke.cjs
+
+check: lint docs slop polyglot knowledge skills shipped manifests test test-dsh doctor budget
 	@echo ""
 	@echo "check: all green"
 

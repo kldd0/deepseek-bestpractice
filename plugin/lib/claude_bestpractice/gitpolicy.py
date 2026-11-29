@@ -102,6 +102,12 @@ def worktree_refusal(ctx: GitContext, task: str = "", session_id: str = "") -> s
     from . import worktree
     from .gitctx import GitError
 
+    from . import host
+
+    if host.dsh():
+        return ("claude-bestpractice: writing in the main checkout is refused. Use DSH "
+                "create_worktree or return to your existing worktree. "
+                + config.switch_advice("require_worktree", False))
     try:
         ready = worktree.provision(ctx, task, session_id)
     except GitError as unlisted:

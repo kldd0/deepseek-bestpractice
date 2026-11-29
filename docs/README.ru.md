@@ -1,10 +1,12 @@
+**DeepSeek Harness:** [установка порта, отличия от Claude Code и проверка](DSH.md). Для DSH выбирайте каталог этого проекта в **Plugins → Add plugin**; `install.sh` и команды marketplace ниже предназначены для Claude Code.
+
 <div align="center">
 
 # claude-bestpractice
 
 **Память, координация и принуждение для разработки продукта в нескольких параллельных сессиях Claude Code.**
 
-[![version](https://img.shields.io/badge/version-2.24.1-black)](https://github.com/avanturer/claude-bestpractice/releases)
+[![version](https://img.shields.io/badge/version-2.25.0-black)](https://github.com/avanturer/claude-bestpractice/releases)
 [![tests](https://img.shields.io/badge/tests-3017%20passing-2ea44f)](#проверено)
 [![doctor](https://img.shields.io/badge/doctor-36%20checks-2ea44f)](#проверено)
 [![python](https://img.shields.io/badge/python-3.9%2B-blue)](#требования)

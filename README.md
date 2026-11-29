@@ -1,10 +1,18 @@
+# DeepSeek Best Practice
+
+**DeepSeek Harness:** in **Plugins → Add plugin**, select the root of this checkout (the directory containing `cordis.patch.yml`), then open a new session. Do not run the Claude marketplace installer for DSH. Git and Python 3.9+ must be available to the Host process.
+
+[Установка, совместимость и проверка порта DSH](docs/DSH.md) · [DSH adapter](dsh/) · [Upstream policy engine](plugin/lib/claude_bestpractice/)
+
+The remainder is the original Claude Code guide. Its CLI, policy and state descriptions apply to the shared core; its install commands, model names, permissions and UI screenshots are not DSH instructions.
+
 <div align="center">
 
 # claude-bestpractice
 
 **Memory, coordination and enforcement for building products with several Claude Code sessions at once.**
 
-[![version](https://img.shields.io/badge/version-2.24.1-black)](https://github.com/avanturer/claude-bestpractice/releases)
+[![version](https://img.shields.io/badge/version-2.25.0-black)](https://github.com/avanturer/claude-bestpractice/releases)
 [![tests](https://img.shields.io/badge/tests-3017%20passing-2ea44f)](#verified)
 [![doctor](https://img.shields.io/badge/doctor-36%20checks-2ea44f)](#verified)
 [![python](https://img.shields.io/badge/python-3.9%2B-blue)](#requirements)

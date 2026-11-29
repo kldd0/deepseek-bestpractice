@@ -55,6 +55,7 @@ class TestVersionAgreement(unittest.TestCase):
         version = self.declared()
         plugin = json.loads(read("plugin/.claude-plugin/plugin.json"))
         self.assertEqual(plugin["version"], version)
+        self.assertEqual(json.loads(read("package.json"))["version"], version)
 
         market = json.loads(read(".claude-plugin/marketplace.json"))
         entries = [p for p in market["plugins"] if p["name"] == plugin["name"]]

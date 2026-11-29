@@ -217,7 +217,7 @@ def target_files(base: str | None, scan_all: bool) -> list[pathlib.Path]:
         return [
             p
             for p in ROOT.rglob("*.py")
-            if ".git" not in p.parts and "__pycache__" not in p.parts
+            if not {".git", "__pycache__", ".venv", "node_modules"}.intersection(p.relative_to(ROOT).parts)
         ]
     changed = git(["diff", "--name-only", base or "HEAD"]).splitlines()
     changed += git(["diff", "--name-only", "--cached"]).splitlines()

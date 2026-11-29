@@ -26,7 +26,7 @@ from claude_bestpractice import upgrade as _upgrade  # noqa: E402
 _upgrade.handover(Path(__file__))
 
 from claude_bestpractice import __version__, board, ci, conflicts, defects, delivery, drafts, hookio, knowledge, onboard, pullrequest  # noqa: E402
-from claude_bestpractice import config, fuse, globalsettings, inbox, plan, policy, provenance, rulescope, selfupdate, sessions, skillcheck, skills, skilluse, spend, stage, startup, upgrade, vouch  # noqa: E402
+from claude_bestpractice import config, fuse, globalsettings, host, inbox, plan, policy, provenance, rulescope, selfupdate, sessions, skillcheck, skills, skilluse, spend, stage, startup, upgrade, vouch  # noqa: E402
 from claude_bestpractice.gitctx import resolve_for_cli  # noqa: E402
 
 BOLD = "\033[1m" if sys.stdout.isatty() else ""
@@ -74,7 +74,8 @@ def cmd_status(ctx) -> int:
     if stale:
         print(f"  {stale}")
     # What the plugin's own update last did on this machine (decision 0102).
-    print(f"{DIM}{selfupdate.summary()}{OFF}")
+    if not host.dsh():
+        print(f"{DIM}{selfupdate.summary()}{OFF}")
 
     # Before everything the config decides. A file that does not parse was read as no config
     # at all — `enabled: false` included — and this is where the founder looks.
@@ -201,7 +202,7 @@ def cmd_status(ctx) -> int:
         print(f"  channel: {moved['delivered']}/{moved['queued']} fact(s) delivered, "
               f"{moved['answered']}/{moved['asks']} question(s) answered")
 
-    found = conflicts.detect(ctx)
+    found = [] if host.dsh() else conflicts.detect(ctx)
     if found:
         heading("CONFLICTS")
         for conflict in found[:6]:
@@ -768,7 +769,7 @@ def cmd_answer(ctx, ask_id: str, text: str) -> int:
     """
     from claude_bestpractice import hookio, inbox
 
-    me = hookio.compose_session_id(os.environ.get("CLAUDE_CODE_SESSION_ID", ""), str(ctx.worktree_root))
+    me = hookio.compose_session_id(host.chat_id(), str(ctx.worktree_root))
     heading("ANSWER")
     if inbox.answer(ctx, me, ask_id, text):
         print(f"  answered {ask_id} — it no longer holds this turn")
@@ -918,6 +919,11 @@ def main() -> int:
     switch.add_argument("value", help="on/off, a number, or a string")
 
     args = parser.parse_args()
+    if host.dsh() and (args.command in ("adopt", "settings", "statusline", "policy", "sweep")
+                       or (args.command == "rules" and args.probe)):
+        print(f"claude-bp {args.command}: this Claude Code integration is not used in DSH.",
+              file=sys.stderr)
+        return 2
 
     # Commands about this machine rather than a repository: the doctor builds throwaway
     # repositories of its own, and the status line and the prune touch only the settings in

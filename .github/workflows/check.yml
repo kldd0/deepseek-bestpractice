@@ -82,6 +82,13 @@ jobs:
       - name: Tests
         run: make test
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: DSH adapter contracts
+        run: make test-dsh
+
       - name: Doctor
         run: make doctor
 

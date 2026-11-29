@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import MARKETPLACE, PLUGIN, store
+from . import MARKETPLACE, PLUGIN, host, store
 from .gitctx import GitContext
 
 CONFIG_NAME = "config.json"
@@ -1093,6 +1093,8 @@ def disabled_for_project(ctx: GitContext) -> str:
     Asked of the main checkout first, where the founder throws it, and then of the tree
     asking: a copy there is one the harness also reads for a session started in it.
     """
+    if host.dsh():  # enabledPlugins belongs to Claude Code, not this host.
+        return ""
     for root in dict.fromkeys((founders_tree(ctx), ctx.worktree_root)):
         for rel in PROJECT_SETTINGS:
             raw = store.read_json(root / rel, default={})

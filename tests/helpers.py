@@ -14,6 +14,12 @@ from __future__ import annotations
 import os as _os
 import tempfile as _tempfile
 
+# On macOS /var is a symlink: Git reports /private/var while tempfile preserves
+# the alias. Use the same physical base as the Git-backed path assertions.
+_tempfile.tempdir = _os.path.realpath(_tempfile.gettempdir())
+for _host_variable in ("BESTPRACTICE_HOST", "DSH_BESTPRACTICE_BIN"):
+    _os.environ.pop(_host_variable, None)
+
 if not _os.environ.get("CLAUDE_BP_TEST_HOME"):
     _SANDBOX = _tempfile.mkdtemp(prefix="claude-bestpractice-home-")
     _os.environ["CLAUDE_BP_TEST_HOME"] = _SANDBOX

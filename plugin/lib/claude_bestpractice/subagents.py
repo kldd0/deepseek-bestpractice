@@ -38,7 +38,7 @@ import re
 import time
 from pathlib import Path
 
-from . import founder, redact, search, spend, store
+from . import founder, host, redact, search, spend, store
 from .gitctx import GitContext
 
 # Both spellings the harness has used for the spawn. The tool is `Agent` in current
@@ -190,7 +190,9 @@ def _max_for_a_reader(ctx: GitContext, kind: str, asked: str, home: Path | None)
 
 def _same_model(named: str, pinned: str) -> bool:
     """Whether a call naming `named` (or nothing) runs the model its definition pins."""
-    return not named or _family(named) == _family(pinned)
+    # DSH routes outside the Claude families have no comparable tier. Their
+    # explicit choice still leaves the role effort, writer and fanout checks intact.
+    return not named or (host.dsh() and _family(named) not in TIERS) or _family(named) == _family(pinned)
 
 
 def _family(model: str) -> str:
@@ -214,7 +216,14 @@ def _definitions(ctx: GitContext, subagent_type: str, home: Path | None = None) 
     if not name or "/" in name or "\\" in name or name.startswith("."):
         return []
     found = []
-    for directory in _agent_dirs(ctx, home):
+    if host.dsh():
+        if subagent_type != "bestpractice:" + name:
+            return []
+        # Only a role shipped by this same bundle, never a project/home override.
+        directories = [Path(__file__).resolve().parents[2] / "agents"]
+    else:
+        directories = _agent_dirs(ctx, home)
+    for directory in directories:
         try:
             found.append((directory / f"{name}.md").read_text(encoding="utf-8", errors="replace"))
         except OSError:

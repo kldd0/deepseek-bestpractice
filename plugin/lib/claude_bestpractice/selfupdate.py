@@ -29,7 +29,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import MARKETPLACE, PLUGIN, store, upgrade
+from . import MARKETPLACE, PLUGIN, host, store, upgrade
 
 INTERVAL = 6 * 3600
 # One CLI call that takes longer than this is waited on no further; the next start retries.
@@ -43,6 +43,8 @@ INSTALLED = Path(".claude") / "plugins" / "installed_plugins.json"
 def data_dir(home: Path | None = None) -> Path:
     """The plugin's directory that outlives its versions: `CLAUDE_PLUGIN_DATA`, which Claude
     Code sets for a plugin's hooks, else where it puts that directory."""
+    if host.dsh():  # Machine-local defect reports; never mix the two installations.
+        return Path(os.environ.get("XDG_STATE_HOME") or (home or Path.home()) / ".local" / "state") / "dsh-bestpractice"
     named = os.environ.get("CLAUDE_PLUGIN_DATA")
     return Path(named) if named else (
         (home or Path.home()) / ".claude" / "plugins" / "data" / f"{PLUGIN}-{MARKETPLACE}")
@@ -129,7 +131,7 @@ def start(projects: list[Path], home: Path | None = None) -> None:
     Only from a copy the CLI installed: a development checkout has no version directory, and
     an update run from it would replace what the founder is testing.
     """
-    if not upgrade.installed_copy() or off(home) or shutil.which("claude") is None \
+    if host.dsh() or not upgrade.installed_copy() or off(home) or shutil.which("claude") is None \
             or not due(home):
         return
     library = Path(__file__).resolve().parent.parent
@@ -146,6 +148,8 @@ def start(projects: list[Path], home: Path | None = None) -> None:
 
 def run(projects: list[Path], home: Path | None = None) -> list[dict]:
     """Make the calls `plan` names and keep what each answered; the record of a run."""
+    if host.dsh():
+        return []
     claude = shutil.which("claude")
     path = data_dir(home) / STATE
     state = store.read_json(path, default={})

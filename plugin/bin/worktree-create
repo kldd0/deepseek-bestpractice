@@ -44,6 +44,10 @@ from claude_bestpractice import hookio, worktree  # noqa: E402
 from claude_bestpractice.gitctx import resolve  # noqa: E402
 
 def main() -> None:
+    from claude_bestpractice import host
+
+    if host.dsh():
+        hookio.block("DSH owns checkout creation; use create_worktree.")
     event = hookio.read_event()
     try:
         ctx = hookio.repo(event.cwd or os.getcwd())

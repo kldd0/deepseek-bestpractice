@@ -39,7 +39,7 @@ from dataclasses import dataclass, asdict, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import hookio, store
+from . import hookio, host, store
 from .gitctx import GitContext, GitError, worktree_paths
 
 # Older than this and the board stops calling the session active. It is a DISPLAY
@@ -66,6 +66,8 @@ SESSIONS_DIR = "sessions"
 # means nothing at all. Empty: written before this field existed; see `_pid_says_dead`.
 PID_TRUST_OWNER = "owner"
 PID_TRUST_PARENT = "parent"
+# A DSH conversation outlives a hook and shares its Host process with other chats.
+PID_TRUST_DSH = "dsh"
 
 # Hops up the process tree to search. Deep enough for a shell wrapper, a launcher and a
 # node shim; bounded because this reads a file per hop on a path that runs in every hook.
@@ -270,6 +272,8 @@ def resolve_owner() -> tuple[int, str]:
     and the caller must then not treat its death as evidence of anything. No subprocess
     is spawned to do better: this runs inside the lease path on every tool call.
     """
+    if host.dsh():
+        return 0, PID_TRUST_DSH
     parent = os.getppid()
     pid = parent
     for _ in range(OWNER_SEARCH_HOPS):
@@ -314,7 +318,7 @@ def _pid_says_dead(rec: SessionRecord) -> bool:
     if not gone:
         current = pid_fingerprint(rec.pid)
         gone = bool(rec.pid_fingerprint and current and current != rec.pid_fingerprint)
-    if not gone or rec.pid_trust == PID_TRUST_PARENT:
+    if not gone or rec.pid_trust in (PID_TRUST_PARENT, PID_TRUST_DSH):
         return False
     if rec.pid_trust == PID_TRUST_OWNER:
         return True
@@ -446,7 +450,7 @@ def running() -> dict[str, dict]:
     from outside it, and it carries the one thing no hook payload does: the name a session
     answers to. Asked at a session start and by `claude-bp status`, never on a tool call.
     """
-    if os.environ.get(NO_AGENTS_ENV):
+    if host.dsh() or os.environ.get(NO_AGENTS_ENV):
         return {}
     # The binary running this session, for a hook whose PATH has no `claude` on it. Not a
     # documented variable, so only ever the second answer, and gone it is no answer at all.
@@ -1061,6 +1065,9 @@ def _process_of(record: SessionRecord) -> tuple[str, int, str] | None:
     a pid never resolved to the CLI itself (`_cli_of`).
     """
     harness = hookio.harness_of(record.session_id, record.worktree)
+    if record.pid_trust == PID_TRUST_DSH and harness:
+        # Cross-worktree identity comes from the session id, never the Host pid.
+        return harness, 0, PID_TRUST_DSH
     cli = _cli_of(record)
     return (harness, *cli) if harness and cli else None
 

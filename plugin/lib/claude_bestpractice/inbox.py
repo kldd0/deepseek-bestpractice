@@ -35,7 +35,7 @@ import os
 import socket
 import time
 
-from . import sessions, store
+from . import host, sessions, store
 from .gitctx import GitContext
 
 DIRNAME = "inbox"
@@ -102,7 +102,7 @@ def deliverable(env: dict | None = None) -> bool:
     false before the feature flag that binds the inbox has arrived.
     """
     env = os.environ if env is None else env
-    return bool(hasattr(socket, "AF_UNIX") and env.get(SOCKET_ENV))
+    return bool(not host.dsh() and hasattr(socket, "AF_UNIX") and env.get(SOCKET_ENV))
 
 
 def _path(ctx: GitContext, session_id: str):

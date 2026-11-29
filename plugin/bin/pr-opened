@@ -56,6 +56,7 @@ from claude_bestpractice import (  # noqa: E402
     founder,
     gitpolicy,
     hookio,
+    host,
     mergecheck,
     pullrequest,
     subagents,
@@ -99,6 +100,8 @@ def _the_founder_answered(event: hookio.HookEvent) -> None:
     asked with no answer of the session's own: the input this event carries holds the dialog's
     answer whoever wrote it.
     """
+    if host.dsh():  # DSH dialog responses do not identify a human principal.
+        hookio.emit_silent()
     response = event.raw.get("tool_response")
     approvals = founder.answered_in_a_dialog(event.tool_input, response)
     if not approvals:
