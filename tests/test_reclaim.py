@@ -9,6 +9,8 @@ filing a NEW task — which is how a board grows duplicates of work already on i
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import unittest
 
 from helpers import RepoCase, session_record_for, sid
@@ -22,6 +24,30 @@ class RestartCase(RepoCase):
             "session-start", {"session_id": session_id, "hook_event_name": "SessionStart"}
         )
 
+    def end_owner(self, ctx, session_id):
+        """Prefer recycled-PID evidence; on hosts without fingerprints observe a real exit."""
+        if sessions.pid_fingerprint(1):
+            sessions.touch(ctx, session_id, pid=1, pid_fingerprint="not-the-process-that-was",
+                           pid_trust=sessions.PID_TRUST_OWNER)
+        else:
+            with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.buffer.read()"],
+                                  stdin=subprocess.PIPE) as owner:
+                try:
+                    sessions.touch(ctx, session_id, pid=owner.pid, pid_fingerprint="",
+                                   pid_trust=sessions.PID_TRUST_OWNER)
+                    self.assertTrue(sessions.is_live(ctx, sessions.get(ctx, session_id)))
+                finally:
+                    owner.stdin.close()
+                    try:
+                        owner.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        owner.kill()
+                        owner.wait()
+                        raise
+                self.assertEqual(owner.returncode, 0)
+        self.assertFalse(sessions.is_live(ctx, sessions.get(ctx, session_id)),
+                         "fixture failed to establish owner death before reclaim")
+
     def held_then_lost(self, title: str = "wire up the exporter"):
         """A session that claimed work, died, and was reaped by a sibling.
 
@@ -31,9 +57,7 @@ class RestartCase(RepoCase):
         CI runner — and `parent` makes `_pid_says_dead` answer "alive" unconditionally.
         This fixture passed locally and failed on the runner for exactly that reason.
 
-        The pid is 1 with a mismatched fingerprint rather than something absent: alive,
-        not this process, so the record dies on the FINGERPRINT the way a recycled pid
-        does, which is the case the reaper is actually built around.
+        Both recycled PIDs and confirmed exits prove the previous owner is gone.
         """
         ctx = self.ctx()
         me = sid(self.repo, "worker")
@@ -41,19 +65,7 @@ class RestartCase(RepoCase):
         task = plan.add(ctx, title, done_when="the exporter writes a csv", paths=["src/app.py"])
         plan.claim(ctx, task.id, me, ctx.branch)
 
-        sessions.touch(
-            ctx, me,
-            pid=1,
-            pid_fingerprint="not-the-process-that-was",
-            pid_trust=sessions.PID_TRUST_OWNER,
-        )
-        # The precondition, asserted rather than assumed. Without this the fixture can
-        # quietly describe a LIVE session on some other machine, and every test below then
-        # passes or fails for a reason that has nothing to do with reclaiming.
-        self.assertFalse(
-            sessions.is_live(ctx, sessions.get(ctx, me)),
-            "fixture failed to kill the session, so nothing below is about a restart",
-        )
+        self.end_owner(ctx, me)
 
         sibling = sid(self.repo, "sibling")
         sessions.register(ctx, session_record_for(ctx, sibling))
@@ -135,10 +147,7 @@ class TestAClaimSurvivesAResumeFromAnotherTree(RestartCase):
         task = plan.add(ctx, "wire up the exporter", done_when="the exporter writes a csv",
                         paths=["src/app.py"])
         plan.claim(ctx, task.id, in_tree, "worker-tree")
-        sessions.touch(ctx, in_tree, pid=1, pid_fingerprint="not-the-process-that-was",
-                       pid_trust=sessions.PID_TRUST_OWNER)
-        self.assertFalse(sessions.is_live(ctx, sessions.get(ctx, in_tree)),
-                         "fixture failed to kill the session, so nothing below is about a restart")
+        self.end_owner(ctx, in_tree)
         sibling = sid(self.repo, "sibling")
         sessions.register(ctx, session_record_for(ctx, sibling))
         sessions.reap(ctx, exclude=sibling)
