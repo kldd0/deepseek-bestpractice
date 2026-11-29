@@ -171,13 +171,17 @@ unset GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM
 # database until they were killed by hand, and the next push sat in that project's own
 # queue waiting for them (#198).
 #
-# `setsid` when there is one, and plain execution when there is not: a hook that refuses
-# to run the checks because a convenience is missing would be a far worse failure than the
-# one this prevents. The trap forwards to the group, which is the whole point — killing
-# $! alone reproduces the bug exactly.
+# macOS has the setsid system call but does not ship the setsid command. Use the plugin's
+# Python there: exec keeps $! equal to the new group ID. If neither launcher is available,
+# run the checks directly rather than refusing the push without running them.
 _group=""
 _reap() {{
-    if [ -n "$_group" ]; then kill -TERM "-$_group" 2>/dev/null || true; fi
+    if [ -n "$_group" ] && ! kill -TERM "-$_group" 2>/dev/null; then
+        # The launcher may not have created the group yet. Signal it, then retry the group
+        # in case it was created between the two signals.
+        kill -TERM "$_group" 2>/dev/null || true
+        kill -TERM "-$_group" 2>/dev/null || true
+    fi
 }}
 trap '_reap; exit 143' HUP INT TERM
 
@@ -197,7 +201,12 @@ _cbp_run() {{
         "$@"
         return $?
     fi
-    setsid "$@" &
+    if [ "$_cbp_setsid" = python ]; then
+        set -- "$_cbp_python" -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+    else
+        set -- setsid "$@"
+    fi
+    "$@" &
     _group=$!
     _cbp_status=0
     wait "$_group" || _cbp_status=$?
@@ -206,8 +215,11 @@ _cbp_run() {{
 }}
 
 _cbp_setsid=""
+_cbp_python=__SESSION_PYTHON__
 if command -v setsid >/dev/null 2>&1; then
-    _cbp_setsid=1
+    _cbp_setsid=setsid
+elif [ -n "$_cbp_python" ] && [ -x "$_cbp_python" ]; then
+    _cbp_setsid=python
 fi
 
 # A pre-push hook that was already here runs first, with the same stdin and arguments
@@ -422,6 +434,7 @@ def hook_body(ctx: GitContext | None = None) -> str:
     The cost is that it goes stale if the project changes runner, which `claude-bp-ci`
     fixes and the comment in the script says so.
     """
+    import sys
     from shlex import quote
 
     command = []
@@ -446,6 +459,7 @@ def hook_body(ctx: GitContext | None = None) -> str:
             quoted=quote(joined),
         )
     body = HOOK_TEMPLATE.replace("__TEST_COMMAND__", rendered)
+    body = body.replace("__SESSION_PYTHON__", quote(sys.executable if hasattr(os, "setsid") else ""))
     if host.dsh():
         body = body.replace(MARKER + "\n", MARKER + "\n" + DSH_MARKER + "\n", 1)
         body = body.replace("$(claude-bp-ci --print-test-command", f"$({_ci_cli()} --print-test-command")
