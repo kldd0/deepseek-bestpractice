@@ -290,6 +290,8 @@ def main() -> int:
     )
     parser.add_argument("--minutes", type=int, choices=(10, 20),
                         help="POSIX: wall-clock limit per test and per loading/fixture gap")
+    parser.add_argument("--partition", type=int, nargs=2, metavar=("INDEX", "TOTAL"),
+                        help="run just this 1-based partition of the complete module list")
     args = parser.parse_args()
     if args.minutes and (os.name != "posix" or args.j < 1):
         parser.error("bounded groups need POSIX and at least one worker")
@@ -298,6 +300,14 @@ def main() -> int:
     if not modules:
         print("no test modules found", file=sys.stderr)
         return 1
+
+    if args.partition:
+        index, total = args.partition
+        if not 1 <= index <= total <= len(modules):
+            parser.error("partition must satisfy 1 <= INDEX <= TOTAL <= number of test modules")
+        selected = set(shards(modules, total)[index - 1])
+        modules = [(name, size) for name, size in modules if name in selected]
+        print(f"Partition {index}/{total}: {len(modules)} modules", flush=True)
 
     if args.minutes:
         return bounded_run(modules, args.j, args.minutes)
