@@ -22,12 +22,15 @@ import os
 import select
 import signal
 import subprocess
+import sys
 import tempfile
+import time
+import unittest
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, closing, suppress
-import sys
-import time
+from fnmatch import fnmatch
 from pathlib import Path
+from unittest.loader import VALID_MODULE_NAME
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = ROOT / "tests"
@@ -46,6 +49,37 @@ def weight(path: Path) -> int:
     except OSError:
         return 1
     return max(1, text.count("    def test_"))
+
+
+def discovery_groups(directory: Path) -> list[tuple[str, int]]:
+    """Plan without importing tests; keep packages intact for load_tests hooks."""
+    groups = []
+    for path in sorted(directory.iterdir()):
+        if path.is_file() and VALID_MODULE_NAME.match(path.name) and fnmatch(path.name, "test*.py"):
+            groups.append((path.stem, weight(path)))
+        elif path.is_dir() and (path / "__init__.py").is_file():
+            size = weight(path / "__init__.py")
+            size += sum(size for _, size in discovery_groups(path))
+            groups.append((path.name + "/", size))
+    return groups
+
+
+def load_shard(tests: Path, names: list[str]) -> unittest.TestSuite:
+    """Let unittest discover the chosen files and whole package subtrees."""
+    tests = tests.resolve()
+    selected = {name[:-1] if name.endswith("/") else name + ".py" for name in names}
+
+    class Loader(unittest.TestLoader):
+        def _find_test_path(self, full_path, pattern, *args, **kwargs):
+            # Filter only the root entries. The real loader handles imports, skips,
+            # package __init__ tests and load_tests (which may replace recursion).
+            path = Path(full_path)
+            if path.parent == tests and path.name not in selected:
+                return None, False
+            return super()._find_test_path(full_path, pattern, *args, **kwargs)
+
+    sys.path[:0] = [str(tests), os.getcwd()]
+    return Loader().discover(str(tests), top_level_dir=str(tests))
 
 
 def shards(modules: list[tuple[str, int]], count: int) -> list[list[str]]:
@@ -71,9 +105,7 @@ def shard_env() -> dict:
     file is not the gate, so nothing else would notice.
     """
     env = dict(os.environ)
-    # `unittest <module>` does not put the tests directory on the path the way `discover
-    # -t tests` does, so every shard failed to import `helpers` before this line existed.
-    #
+    # Expose `helpers` to subprocesses launched by tests as well as to the worker.
     # `plugin/lib` for the same reason, one layer along: `helpers` is what puts it on
     # `sys.path`, so a module importing `claude_bestpractice` at import time worked only
     # while some EARLIER module in the same process had already imported `helpers`. The
@@ -102,7 +134,8 @@ def default_shards() -> int:
 
 def run(bucket: list[str]) -> subprocess.Popen:
     return subprocess.Popen(
-        [sys.executable, "-X", "utf8", "-m", "unittest", *bucket, "-q"],
+        [sys.executable, "-X", "utf8", str(Path(__file__).resolve()),
+         "--worker", str(TESTS), *bucket],
         cwd=str(ROOT), env=shard_env(), stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True,
     )
@@ -113,9 +146,7 @@ def _clock() -> float:
     return time.clock_gettime(time.CLOCK_MONOTONIC)
 
 
-def _bounded_worker(fd: int, name: str) -> int:
-    import unittest
-
+def _bounded_worker(fd: int, tests: Path, name: str) -> int:
     def phase(label: str) -> None:
         os.write(fd, (json.dumps((_clock(), label)) + "\n").encode("ascii"))
 
@@ -135,12 +166,9 @@ def _bounded_worker(fd: int, name: str) -> int:
             phase("class/module fixtures")
             return super().run(suite)
 
-    # Match `python -m unittest`: the suite still owns discovery, ordering and fixtures.
-    sys.path.insert(0, os.getcwd())
-    program = unittest.main(module=None, argv=["unittest", "-v", name],
-                            testRunner=Runner, exit=False)
+    result = Runner(verbosity=2).run(load_shard(tests, [name]))
     phase("worker shutdown")
-    return int(not program.result.wasSuccessful())
+    return int(not result.wasSuccessful())
 
 
 def _watch_exit(pid, stack):
@@ -209,7 +237,7 @@ def bounded_module(name: str, seconds: float, stopping=lambda: False) -> tuple[i
         fd = progress.fileno()
         proc = subprocess.Popen(
             [sys.executable, "-X", "utf8", str(Path(__file__).resolve()),
-             "--bounded-worker", str(fd), name],
+             "--bounded-worker", str(fd), str(TESTS), name],
             cwd=ROOT, env=shard_env(), start_new_session=True, pass_fds=(fd,),
             stdout=log, stderr=subprocess.STDOUT,
         )
@@ -291,23 +319,23 @@ def main() -> int:
     parser.add_argument("--minutes", type=int, choices=(10, 20),
                         help="POSIX: wall-clock limit per test and per loading/fixture gap")
     parser.add_argument("--partition", type=int, nargs=2, metavar=("INDEX", "TOTAL"),
-                        help="run just this 1-based partition of the complete module list")
+                        help="run just this 1-based partition of the discovery groups")
     args = parser.parse_args()
     if args.minutes and (os.name != "posix" or args.j < 1):
         parser.error("bounded groups need POSIX and at least one worker")
 
-    modules = [(p.stem, weight(p)) for p in sorted(TESTS.glob("test_*.py"))]
+    modules = discovery_groups(TESTS) if TESTS.is_dir() else []
     if not modules:
-        print("no test modules found", file=sys.stderr)
+        print("no test discovery groups found", file=sys.stderr)
         return 1
 
     if args.partition:
         index, total = args.partition
         if not 1 <= index <= total <= len(modules):
-            parser.error("partition must satisfy 1 <= INDEX <= TOTAL <= number of test modules")
+            parser.error("partition must satisfy 1 <= INDEX <= TOTAL <= number of discovery groups")
         selected = set(shards(modules, total)[index - 1])
         modules = [(name, size) for name, size in modules if name in selected]
-        print(f"Partition {index}/{total}: {len(modules)} modules", flush=True)
+        print(f"Partition {index}/{total}: {len(modules)} discovery groups", flush=True)
 
     if args.minutes:
         return bounded_run(modules, args.j, args.minutes)
@@ -334,11 +362,14 @@ def unbounded_run(modules: list[tuple[str, int]], jobs: int) -> int:
         print("`make test` runs the same tests in one process — the gate is that one.", file=sys.stderr)
         return 1
 
-    print(f"{len(modules)} module(s) across {len(running)} shard(s): OK in {elapsed:.0f}s")
+    print(f"{len(modules)} discovery group(s) across {len(running)} shard(s): OK in {elapsed:.0f}s")
     return 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--bounded-worker":
-        sys.exit(_bounded_worker(int(sys.argv[2]), sys.argv[3]))
+    if len(sys.argv) == 5 and sys.argv[1] == "--bounded-worker":
+        sys.exit(_bounded_worker(int(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]))
+    if len(sys.argv) >= 4 and sys.argv[1] == "--worker":
+        result = unittest.TextTestRunner(verbosity=0).run(load_shard(Path(sys.argv[2]), sys.argv[3:]))
+        sys.exit(int(not result.wasSuccessful()))
     sys.exit(main())
