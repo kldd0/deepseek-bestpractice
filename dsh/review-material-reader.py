@@ -23,23 +23,36 @@ def checked_lines(data):
     path, size = data["path"], data["bytes"]
     if not hasattr(os, "getuid") or not os.path.isabs(path) or type(size) is not int or not 0 < size <= MAX_BYTES:
         raise ValueError("invalid material bounds")
-    before = os.lstat(path)
-    if (not stat.S_ISREG(before.st_mode) or before.st_size != size or before.st_nlink != 1
-            or stat.S_IMODE(before.st_mode) != 0o400 or before.st_uid != os.getuid()):
+    return _native_lines(_read_snapshot(path, size, data["sha256"]))
+
+
+def _validate_stat(info, size, uid):
+    if (not stat.S_ISREG(info.st_mode) or info.st_size != size or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o400 or info.st_uid != uid):
         raise ValueError("invalid material file")
+
+
+def _read_snapshot(path, size, digest):
+    uid = os.getuid()
+    before = os.lstat(path)
+    _validate_stat(before, size, uid)
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags), "rb") as file:
         opened = os.fstat(file.fileno())
-        if (not os.path.samestat(before, opened) or opened.st_mode != before.st_mode
-                or opened.st_uid != before.st_uid or opened.st_nlink != 1):
+        _validate_stat(opened, size, uid)
+        if not os.path.samestat(before, opened) or opened.st_mode != before.st_mode:
             raise ValueError("material replaced")
         raw = file.read(size + 1)
         after = os.lstat(path)
-        if (len(raw) != size or not os.path.samestat(opened, after) or after.st_size != size
-                or after.st_mode != opened.st_mode or after.st_uid != before.st_uid or after.st_nlink != 1):
+        _validate_stat(after, size, uid)
+        if len(raw) != size or not os.path.samestat(opened, after) or after.st_mode != opened.st_mode:
             raise ValueError("material changed")
-    if hashlib.sha256(raw).hexdigest() != data["sha256"]:
+    if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("material digest mismatch")
+    return raw
+
+
+def _native_lines(raw):
     if raw.startswith(b"\xef\xbb\xbf"):
         raise ValueError("BOM is not representable by the native reader")
     text = raw.decode("utf-8", errors="strict")
