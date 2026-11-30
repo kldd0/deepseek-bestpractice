@@ -69,5 +69,9 @@ jobs:
       - run: make knowledge
       - uses: ./.github/actions/setup-dsh
       - run: make test-dsh
+      - name: Smoke the installable package
+        run: |
+          archive=$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP")
+          echo "DSH_BP_PACKAGE_TGZ=$RUNNER_TEMP/$archive" >> "$GITHUB_ENV"
       - run: make smoke-dsh
       - run: make budget
