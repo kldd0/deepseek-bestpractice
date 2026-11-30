@@ -543,14 +543,15 @@ class TestTheWatchedProcessIsTheRightOne(RepoCase):
         shim = self.repo / "bin"
         shim.mkdir(exist_ok=True)
         claude = shim / "claude"
-        claude.write_text(f'#!/bin/sh\nexport TEST_CLI_PID=$\n"{sys.executable}" "$@"\n', encoding="utf-8")
+        claude.write_text(f'#!/bin/sh\n"{sys.executable}" "$@"\n', encoding="utf-8")
         claude.chmod(0o755)
 
         script = self.repo / "probe.py"
         script.write_text(
             textwrap.dedent(
                 f"""
-                import subprocess, sys
+                import os, subprocess, sys
+                os.environ["TEST_CLI_PID"] = str(os.getppid())  # Parent is the CLI shim.
                 # One shell between the CLI and the hook, exactly as Claude Code runs
                 # them. The trailing statement stops the shell exec'ing in place.
                 print(subprocess.run(
@@ -607,6 +608,7 @@ class TestTheWatchedProcessIsTheRightOne(RepoCase):
             'print(pid, trust, os.getppid(), os.environ["TEST_CLI_PID"])'
         )
         pid, trust, parent, cli = self._shim(probe).split()
+        self.assertGreater(int(cli), 0, "the shim must identify a real process on every OS")
         self.assertNotEqual(parent, cli, "fixture must keep the wrapper and CLI distinct")
         if os.path.isfile("/proc/self/cmdline"):
             self.assertEqual((cli, sessions.PID_TRUST_OWNER), (pid, trust))
