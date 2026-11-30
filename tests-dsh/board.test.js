@@ -72,10 +72,10 @@ test('host cancels reads on request abort or plugin unload', async () => {
   }
 })
 
-// Exercise the installed security boundary itself when run under DSH's ASAR-aware
-// Electron; no profile, socket, credentials, Python subprocess, or global mount.
+// The npm Harness loads under plain Node in CI; only a Desktop ASAR needs Electron.
+// A missing dependency in an installed runtime must fail this test, not skip it.
 test('installed DSH carrier: a non-owner cannot reach the route; teardown withdraws it', {
-  skip: !(process.env.DSH_INSTALL_DIR && process.versions.electron),
+  skip: !process.env.DSH_INSTALL_DIR || (process.env.DSH_INSTALL_DIR.split(/[\\/]/).some(part => part.endsWith('.asar')) && !process.versions.electron),
 }, async () => {
   const req = createRequire(`${process.env.DSH_INSTALL_DIR}/package.json`)
   const { Context } = req('@deepseek-ai/cordis')
