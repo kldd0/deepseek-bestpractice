@@ -145,7 +145,9 @@ export function installLifecycle(ctx, bridge, pendingPauseWrites) {
     // owner RPC attribution. It is a task-ranking input only, never a grant.
     const task = messages.find(msg => msg.role === 'user' && msg.source?.kind === 'user' && !msg.source.rpcId)
     const fork = agent.session.header.isSeeded
-    const extra = { hook_event_name: 'SubagentStart', agent_type: fork ? 'fork' : 'dsh-subagent',
+    // Only the preset recorded by the host is evidence of the role. Never infer it from task text or a child name.
+    const role = agent.session.header.agentPreset === 'bp-independent-reviewer' ? 'bestpractice:independent-reviewer' : 'dsh-subagent'
+    const extra = { hook_event_name: 'SubagentStart', agent_type: fork ? 'fork' : role,
       parent_session_id: agent.session.header.parentSession, ...(!fork && task && { prompt: textOf(task, 6_000) }) }
     const brief = hookContext(await state.call('subagent-brief', extra, { signal, timeout: 15_000 }), 'SubagentStart')
     return brief && !signal.aborted && !state.life.signal.aborted

@@ -77,6 +77,21 @@ test('child task gets ranked brief but no founder capture, no root Stop or dupli
   await f.dispose()
 })
 
+test('only a fresh child with the exact reviewer preset supplies the review hook type', async () => {
+  for (const [preset, seeded, expected] of [
+    ['bp-independent-reviewer', false, 'bestpractice:independent-reviewer'],
+    ['bp-independent-reviewer', true, 'fork'], ['bp-planner', false, 'dsh-subagent'],
+    [undefined, false, 'dsh-subagent'],
+  ]) {
+    const f = fixture(), child = f.newAgent('bp-independent-reviewer', {
+      origin: 'subagent', parentSession: 'creator', delegationDepth: 1, agentPreset: preset, isSeeded: seeded,
+    })
+    await f.start(child); await f.step(child, [user('task', 'independent-reviewer', {kind:'user'})]);
+    assert.equal(f.calls.find(x => x.script === 'subagent-brief')?.payload.agent_type, expected)
+    await f.dispose()
+  }
+})
+
 test('compaction is a pair: checkpoint, restore once on success, never follow up with KEEP text', async () => {
   const f = fixture(), a = f.newAgent(); await f.start(a)
   const compact = id => ({compactionId:id,turn:null})
