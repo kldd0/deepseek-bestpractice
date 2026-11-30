@@ -23,7 +23,7 @@ _STDLIB_39 = {
     "fcntl", "filecmp", "fnmatch", "functools", "glob", "hashlib", "heapq", "hmac", "html", "http",
     "importlib", "inspect", "io", "itertools", "json", "locale", "logging", "math", "os",
     "pathlib", "pickle", "platform", "pprint", "queue", "random", "re", "runpy", "secrets",
-    "select", "shlex", "shutil", "signal", "socket", "sqlite3", "stat", "statistics",
+    "select", "selectors", "shlex", "shutil", "signal", "socket", "sqlite3", "stat", "statistics",
     "string", "subprocess", "sys", "tempfile", "textwrap", "threading", "time", "token",
     "tokenize", "traceback", "types", "typing", "unicodedata", "unittest", "urllib",
     "uuid", "warnings", "xml", "zipfile", "zlib", "__future__",
