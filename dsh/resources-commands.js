@@ -118,7 +118,7 @@ export function registerCommands(ctx, bridge, review) {
       if (!cwd || !session_id) return { kind: 'error', text: 'Setup needs this session’s identity and working directory.' };
       // The legacy initializer installs a Git hook and creates files; even this human
       // command must go through the ordinary shell, never through host bridge.run().
-      const data = JSON.stringify({ hook_event_name: 'Setup', trigger: 'init', cwd, session_id });
+      const data = JSON.stringify({ hook_event_name: 'Setup', trigger: 'init', dsh_setup: true, cwd, session_id });
       const win = process.platform === 'win32';
       const quoted = win ? data.replaceAll("'", "''") : data.replaceAll("'", "'\\''");
       const command = (win ? `'${quoted}' | ` : `printf '%s' '${quoted}' | `) + shellLine(root, 'setup', [], win);

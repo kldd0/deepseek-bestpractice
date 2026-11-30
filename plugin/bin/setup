@@ -29,9 +29,25 @@ from claude_bestpractice import ci, config, hookio, host, onboard, plan, policy,
 from claude_bestpractice.gitctx import resolve  # noqa: E402
 
 
+def setup_directory(event: hookio.HookEvent) -> str:
+    """A queued DSH initializer may run after its session has moved to another repository."""
+    cwd = event.cwd or os.getcwd()
+    if host.dsh() or event.raw.get("dsh_setup") is True:
+        # A queued DSH setup must not select its target from stale stdin.
+        try:
+            matches = os.path.isabs(event.cwd) and os.path.samefile(event.cwd, ".")
+        except (OSError, ValueError):
+            matches = False
+        if not matches:
+            hookio.block("/bp-setup: working directory changed or unavailable; nothing initialized. "
+                         "Run /bp-setup again in the intended directory.")
+        cwd = os.getcwd()
+    return cwd
+
+
 def main() -> None:
     event = hookio.read_event()
-    ctx = hookio.repo(event.cwd or os.getcwd())
+    ctx = hookio.repo(setup_directory(event))
 
     store.ensure_dir(store.tier_b(ctx))
     for state in plan.STATES:

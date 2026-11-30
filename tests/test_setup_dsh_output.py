@@ -4,7 +4,7 @@ import os
 import shutil
 from pathlib import Path
 
-from helpers import BIN, RepoCase
+from helpers import BIN, RepoCase, make_repo
 
 
 class TestSetupOutput(RepoCase):
@@ -33,6 +33,21 @@ class TestSetupOutput(RepoCase):
         self.assertIn("DeepSeek Bestpractice is set up", text)
         self.assertIn("/bp-status", text)
         self.assertNotIn("claude-bp-ci", text)
+
+    def test_queued_dsh_setup_refuses_a_different_execution_directory(self):
+        other = make_repo(self.tmp, name="other")
+
+        def snapshot(repo: Path) -> dict:
+            return {p.relative_to(repo): p.read_bytes() if p.is_file() else None
+                    for p in repo.rglob("*")}
+
+        before = [snapshot(repo) for repo in (self.repo, other)]
+        result = self.run_hook("setup", {"hook_event_name": "Setup", "dsh_setup": True,
+                                        "cwd": str(self.repo)}, cwd=other,
+                               env={**os.environ, "CLAUDE_BESTPRACTICE_NO_HANDOVER": "1"})
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("working directory changed", result.stderr)
+        self.assertEqual(before, [snapshot(repo) for repo in (self.repo, other)])
 
     def test_claude_keeps_the_existing_cli_hints(self):
         text = self.setup_text("")
