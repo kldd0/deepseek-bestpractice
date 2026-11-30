@@ -42,6 +42,7 @@ function preDecision(result) {
 /** Install only effect-owned Host registrations. All process work goes through the session-bound bridge. */
 export function installTools(ctx, bridge) {
   const checked = new WeakSet(), payloads = new WeakMap(), parallelAt = new WeakMap(), exaAt = new WeakMap()
+  const interruptTargets = new WeakMap()
   const lifetime = new AbortController()
   ctx.on('dispose', () => lifetime.abort())
   const signalOf = exec => AbortSignal.any([exec.signal, lifetime.signal])
@@ -112,7 +113,29 @@ export function installTools(ctx, bridge) {
     } catch { return exec.signal.aborted ? { kind: 'cancel' } : deny(CHECK_FAILED) }
   })
 
+  async function interruptTarget(exec) {
+    const address = exec.arguments?.agent
+    const subagents = ctx.get('subagents')
+    if (!subagents || typeof address !== 'string' || !address) return
+    const signal = signalOf(exec)
+    const id = await subagents.resolveName(exec.agent, address, signal)
+    const root = subagents.rootOf(exec.agent)
+    const rows = await subagents.listDescendants(root.id, signal)
+    const child = rows.find(row => row.id === id && row.kind === 'child' && row.mode === 'continuable')
+    // The native tool may return accepted:true for a missing or idle target.
+    // Take the catalog label and current turn status before dispatch cancels it.
+    if (!signal.aborted && child && ctx.agents.get(id)?.status === 'running') {
+      interruptTargets.set(exec, { task_id: id, task_type: 'local_agent', command: child.label })
+    }
+  }
+
   ctx.on('tools/execute', (exec, next) => {
+    if (exec.name === 'interrupt_agent' && exec.agent) {
+      // Catalog observation is advisory; native interruption owns authorization.
+      return interruptTarget(exec).catch(() => {
+        if (!signalOf(exec).aborted) diagnostic(ctx, 'interrupt_agent', 'could not observe the target')
+      }).then(() => next())
+    }
     if (checked.has(exec)) {
       if (PARALLEL.test(exec.name)) parallelAt.set(exec.agent, Date.now())
       if (EXA.test(exec.name)) exaAt.set(exec.agent, Date.now())
@@ -172,6 +195,11 @@ export function installTools(ctx, bridge) {
         return
       }
       if (result.isError) return
+      if (exec.name === 'interrupt_agent') {
+        const target = interruptTargets.get(exec)
+        if (target && result.value?.accepted === true) await post(exec, { task_id: target.task_id }, target)
+        return
+      }
       if (exec.name === 'skill' && typeof result.value?.name === 'string') {
         const v = result.value
         await mod(exec, 'skill', { skill: v.name, plugin: v.provider, source: 'dsh', path: v.resourceBase?.kind === 'directory' ? `${v.resourceBase.path}/SKILL.md` : '' })
