@@ -12,6 +12,8 @@ import os
 import re
 import subprocess
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import quote
 
@@ -80,21 +82,24 @@ def _proof(ctx: GitContext, sha: str, deadline: float, expected_pr: int) -> str:
     """Resolve the current run, verify all jobs, then revalidate run and PR freshness."""
     repo = _origin(ctx)
     api = f"repos/{repo}"
-    identity = _api(ctx, api, deadline)
+    identity, workflow = _parallel(lambda: _api(ctx, api, deadline),
+                                   lambda: _workflow(ctx, api, deadline))
     if not _repo(identity, repo):
         return "GitHub origin identity is unavailable or inconsistent."
-    workflow = _workflow(ctx, api, deadline)
     runs_path = f"{api}/actions/workflows/{workflow['id']}/runs?head_sha={sha}&per_page=100&page=1"
     latest = _latest(_api(ctx, runs_path, deadline))
     if not _trusted(latest, identity, workflow, sha):
         return "GitHub's latest check.yml run is not a trusted successful run for this SHA."
     run_path = f"{api}/actions/runs/{latest['id']}"
-    run = _api(ctx, run_path, deadline)
+    run, current, jobs = _parallel(
+        lambda: _api(ctx, run_path, deadline),
+        lambda: _pr_current(ctx, api, latest, identity, sha, deadline, expected_pr),
+        lambda: _api(ctx, f"{run_path}/jobs?filter=latest&per_page=100&page=1", deadline),
+    )
     if not _trusted(run, identity, workflow, sha) or not _same_run(run, latest):
         return "GitHub's run details disagree with its current run list."
-    if not _pr_current(ctx, api, run, identity, sha, deadline, expected_pr):
+    if not current:
         return "GitHub's run does not belong to the current origin PR head."
-    jobs = _api(ctx, f"{run_path}/jobs?filter=latest&per_page=100&page=1", deadline)
     if not _jobs(jobs, run, sha, repo):
         return "GitHub check.yml jobs are incomplete, unsuccessful, or have inconsistent provenance."
     return _fresh(ctx, run, identity, workflow, deadline, expected_pr)
@@ -104,13 +109,17 @@ def _fresh(ctx: GitContext, run: dict, repo: dict, workflow: dict, deadline: flo
            expected_pr: int) -> str:
     """Detect a rerun, newer failure or PR movement during the preceding requests."""
     api, sha = f"repos/{repo['full_name']}", run["head_sha"]
-    again = _api(ctx, f"{api}/actions/runs/{run['id']}", deadline)
+    path = f"{api}/actions/workflows/{workflow['id']}/runs?head_sha={sha}&per_page=100&page=1"
+    again, latest, current = _parallel(
+        lambda: _api(ctx, f"{api}/actions/runs/{run['id']}", deadline),
+        lambda: _latest(_api(ctx, path, deadline)),
+        lambda: _pr_current(ctx, api, run, repo, sha, deadline, expected_pr),
+    )
     if not _trusted(again, repo, workflow, sha) or not _same_run(run, again):
         return "GitHub's run changed during verification."
-    path = f"{api}/actions/workflows/{workflow['id']}/runs?head_sha={sha}&per_page=100&page=1"
-    if not _same_run(run, _latest(_api(ctx, path, deadline))):
+    if not _trusted(latest, repo, workflow, sha) or not _same_run(run, latest):
         return "GitHub's latest run changed during verification."
-    if not _pr_current(ctx, api, again, repo, sha, deadline, expected_pr):
+    if not current:
         return "GitHub's PR head changed during verification."
     return ""
 
@@ -164,9 +173,29 @@ def _latest(value: Any) -> dict | None:
 
 def _same_run(left: Any, right: Any) -> bool:
     """The same run and latest attempt, not a stale response for an earlier rerun."""
-    keys = ("id", "run_number", "run_attempt", "head_sha", "workflow_id", "status", "conclusion")
-    return (isinstance(left, dict) and isinstance(right, dict)
+    keys = ("id", "run_number", "run_attempt", "head_sha", "workflow_id", "status", "conclusion",
+            "event", "head_branch")
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    association = _association(left)
+    return (association is not None and association == _association(right)
             and all(key in left and left[key] == right.get(key) for key in keys))
+
+
+def _association(run: dict) -> tuple | None:
+    """Only immutable PR identity, not incidental JSON fields that GitHub may update."""
+    prs = run.get("pull_requests")
+    if prs == []:
+        return ()
+    link = _linked_pr(prs, 0)
+    if link is None:
+        return None
+    try:
+        head, base = link["head"], link["base"]
+        return (link["number"], head["sha"], head["ref"], head["repo"]["id"],
+                base["ref"], base["repo"]["id"])
+    except (KeyError, TypeError):
+        return None
 
 
 def _trusted(run: Any, repo: dict, workflow: dict, sha: str) -> bool:
@@ -287,6 +316,13 @@ def _git(ctx: GitContext, args: list[str]) -> str:
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
                           encoding="utf-8", errors="surrogateescape", check=True)
     return proc.stdout
+
+
+def _parallel(*calls: Callable[[], Any]) -> list[Any]:
+    """Independent read-only requests share the same deadline, not serial network latency."""
+    with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+        pending = [pool.submit(call) for call in calls]
+        return [future.result() for future in pending]
 
 
 def _api(ctx: GitContext, endpoint: str, deadline: float) -> Any:
