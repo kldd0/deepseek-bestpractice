@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { randomUUID } = require('node:crypto');
+const { profileDir, resolvePackedBundle } = require('./dsh-smoke.cjs');
 const cli = createRequire(path.join(process.env.DSH_INSTALL_DIR, 'package.json'));
 const dsh = name => cli('@deepseek-ai/' + name);
 const repo = process.cwd();
@@ -130,11 +131,18 @@ async function main() {
   const manifest = cli('./package.json');
   assert.equal(manifest.name, '@deepseek-ai/dsh');
   const kernelOnly = process.argv.includes('--kernel-only');
+  const packed = process.env.SMOKE_PACKED === '1'
+    ? resolvePackedBundle(profileDir(process.env.DSH_HOME)) : undefined;
+  const files = packed ?? {
+    entry: path.join(__dirname, '../dsh/index.js'),
+    transcript: path.join(__dirname, '../dsh/transcript.js'),
+    bridge: path.join(__dirname, '../dsh/bridge.js'),
+  };
   const root = new (dsh('cordis').Context)();
   try {
     await mountKernel(root);
     writeConfig(true);
-    const bundle = kernelOnly ? undefined : await root.plugin(require('../dsh/index.js'));
+    const bundle = kernelOnly ? undefined : await root.plugin(require(files.entry));
     const handle = await root.agents.create({ sessionId: randomUUID(), meta: { cwd: repo } });
     try {
       if (kernelOnly) {
@@ -148,9 +156,10 @@ async function main() {
         assert.match(help.result.text, /bp-status/);
         // Use the real settings operation as a confinement preflight. It preserves the
         // runner's reason if e.g. a nested Seatbelt cannot start. Never retry unconfined.
-        const store = require('../dsh/transcript.js').createTranscriptStore(root);
-        const bridge = require('../dsh/bridge.js').createBridge(root, store);
+        const store = require(files.transcript).createTranscriptStore(root);
+        const bridge = require(files.bridge).createBridge(root, store);
         try {
+          if (packed) assert.equal(fs.realpathSync(bridge.root), path.join(packed.root, 'plugin'), 'bridge must use the installed Python core');
           const settings = await bridge.run('claude-bp-mod', bridge.identity(handle.agent), { args: ['settings'] });
           assert.equal(settings.code, 0, `settings preflight: ${settings.stderr}`);
           assert.equal(JSON.parse(settings.stdout).enforcing, true, settings.stdout);
@@ -164,6 +173,8 @@ async function main() {
       }
     } finally { await handle.dispose(); }
   } finally { await root.fiber.dispose(); }
-  process.stdout.write(`DSH ${manifest.version}: ${kernelOnly ? 'kernel only: agent + native dispatch' : 'bundle: mounted; native + PTC SDK allow/deny, live project settings, single-run ledger and disposal verified'}\n`);
+  const result = kernelOnly ? 'kernel only: agent + native dispatch'
+    : 'bundle: mounted; native + PTC SDK allow/deny, live project settings, single-run ledger and disposal verified';
+  process.stdout.write(`DSH ${manifest.version}: ${result}${packed ? ' (offline profile install: JS + Python)' : ''}\n`);
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

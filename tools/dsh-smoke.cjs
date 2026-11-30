@@ -2,15 +2,73 @@
 'use strict';
 
 // Run from a DSH shell, or provide the two installation variables explicitly.
-// The CLI itself is not launched: no profile patches, server, or model adapter.
+// Packed mode invokes only DSH's package command, never a server or model adapter.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createRequire } = require('node:module');
 const { execFileSync } = require('node:child_process');
 
+const PACKAGE = '@local/deepseek-bestpractice';
+const PROFILE = 'bp-smoke';
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+function profileDir(home) {
+  return path.join(home, 'profiles', PROFILE);
+}
+
+function inside(dir, file) {
+  const relative = path.relative(dir, file);
+  return relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+function resolvePackedBundle(profile) {
+  const physicalProfile = fs.realpathSync(profile);
+  const manifest = path.join(physicalProfile, 'package.json');
+  assert.ok(readJson(manifest).dsh?.profile?.bundles?.includes(PACKAGE), 'packed bundle is not active in the smoke profile');
+  const modules = path.join(physicalProfile, 'node_modules');
+  const root = fs.realpathSync(path.join(modules, PACKAGE));
+  assert.ok(inside(modules, root), 'packed bundle must be installed inside the smoke profile');
+  const file = name => {
+    const resolved = fs.realpathSync(path.resolve(root, name));
+    assert.ok(inside(root, resolved) && fs.statSync(resolved).isFile(), `packed bundle file must be inside the installation: ${name}`);
+    return resolved;
+  };
+  const entry = file(createRequire(manifest).resolve(PACKAGE));
+  const bridge = file('dsh/bridge.js');
+  const transcript = file('dsh/transcript.js');
+  file('plugin/bin/claude-bp-mod');
+  file('plugin/lib/claude_bestpractice/__init__.py');
+  return { root, entry, bridge, transcript };
+}
+
+function installTarball(tarball, options) {
+  const { DSH_HOME, DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE } = options.env;
+  const profile = profileDir(DSH_HOME);
+  fs.mkdirSync(profile, { recursive: true });
+  // A fresh named profile would otherwise inherit DSH's standard bundles.
+  fs.writeFileSync(path.join(profile, 'package.json'), JSON.stringify({
+    name: PROFILE, private: true, dsh: { profile: { bundles: [] } },
+  }));
+  // Plain Node cannot read Desktop's app.asar; the selected DSH executable can.
+  const cli = path.join(DSH_INSTALL_DIR, 'lib', 'bin.js');
+  try {
+    execFileSync(DSH_NODE_EXECUTABLE, [cli, 'plugin', '--profile', PROFILE, 'add', `file:${tarball}`,
+      '--offline', '--ignore-scripts', '--store-dir', path.join(DSH_HOME, 'store')], options);
+  } catch (error) {
+    throw new Error(['DSH offline package install failed:', error.message, error.stdout, error.stderr].filter(Boolean).join('\n'));
+  }
+  options.env.SMOKE_PACKED = '1';
+}
+
 function runSmoke({ kernelOnly = false } = {}) {
-  const { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE } = process.env;
+  const { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE, DSH_BP_PACKAGE_TGZ: tarball } = process.env;
+  if (tarball !== undefined) {
+    assert.ok(path.isAbsolute(tarball) && tarball.endsWith('.tgz'), 'DSH_BP_PACKAGE_TGZ must be an absolute .tgz path');
+    assert.ok(fs.statSync(tarball).isFile(), 'DSH_BP_PACKAGE_TGZ must point to a file');
+    assert.ok(!kernelOnly, 'DSH_BP_PACKAGE_TGZ requires the bundle smoke, not --kernel-only');
+  }
   if (!DSH_INSTALL_DIR || !DSH_NODE_EXECUTABLE) {
     throw new Error('Set DSH_INSTALL_DIR (the @deepseek-ai/dsh CLI package) and DSH_NODE_EXECUTABLE (its Node or Desktop Electron executable).');
   }
@@ -37,6 +95,7 @@ function runSmoke({ kernelOnly = false } = {}) {
     execFileSync('git', ['init', '-q', '-b', 'main'], options);
     execFileSync('git', ['-c', 'user.name=Smoke', '-c', 'user.email=smoke@invalid',
       'commit', '-qm', 'fixture', '--allow-empty'], options);
+    if (tarball !== undefined) installTarball(tarball, options);
     return execFileSync(DSH_NODE_EXECUTABLE, [path.join(__dirname, 'dsh-smoke-worker.cjs'),
       ...(kernelOnly ? ['--kernel-only'] : [])], options).trim();
   } finally {
@@ -47,7 +106,7 @@ function runSmoke({ kernelOnly = false } = {}) {
   }
 }
 
-module.exports = { runSmoke };
+module.exports = { runSmoke, profileDir, resolvePackedBundle };
 if (require.main === module) {
   const args = process.argv.slice(2);
   if (args.length > 1 || (args.length && args[0] !== '--kernel-only')) {
