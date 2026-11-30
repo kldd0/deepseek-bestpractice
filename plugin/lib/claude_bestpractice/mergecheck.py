@@ -175,16 +175,32 @@ def decides_green(path: str) -> bool:
 
 
 def judge(ctx: GitContext, record: dict[str, Any], base: str, branch: str, session_id: str,
-          transcript_path: str) -> Judged:
+          transcript_path: str, command: str = "") -> Judged:
     """Everything the pull request of `branch` (its record `record`, merging into `base`) says
-    against its merge now, and what it notes. Asked in the tree the merge runs in."""
+    against its merge now, and what it notes. GitHub mode also binds the actual command to
+    the certified SHA, so a moving PR head cannot silently replace the tested commit."""
     judged = Judged()
     diff = _diff_of(ctx, record, base, branch)
+    github_verification = config.load(ctx).verification_mode == "github"
     if not diff.head:
+        if github_verification:
+            judged.problems.append("GitHub verification cannot determine the merge head")
         return judged
     deadline = time.monotonic() + NETWORK_SECONDS
-    _green_at_head(ctx, branch, diff.head, judged)
-    _github(ctx, int(record.get("number") or 0), diff.head, deadline, judged)
+    if github_verification:
+        from . import hosted
+
+        if not _pins_head(command, diff.head):
+            judged.problems.append("GitHub verification requires --match-head-commit " + diff.head)
+        number = int(record.get("number") or 0)
+        problem = (hosted.problem(ctx, diff.head, require_clean=True, deadline=deadline,
+                                  expected_pr=number) if number > 0 else
+                   "GitHub verification needs the registered target PR number")
+        if problem:
+            judged.problems.append(problem)
+    else:
+        _green_at_head(ctx, branch, diff.head, judged)
+        _github(ctx, int(record.get("number") or 0), diff.head, deadline, judged)
     _behind(ctx, str(record.get("into") or base), branch, diff.head, deadline, judged)
     if diff.trunk:
         patch = patch_of(ctx, record, diff.head)
@@ -192,6 +208,25 @@ def judge(ctx: GitContext, record: dict[str, Any], base: str, branch: str, sessi
         _route(ctx, diff, branch, patch, judged)
         _founders_word_on(ctx, record, diff, session_id, transcript_path, judged)
     return judged
+
+
+def _pins_head(command: str, head: str) -> bool:
+    """A subject that names a flag, or duplicate flags, cannot pin a merge."""
+    from . import pullrequest, shellcmd
+
+    argv = pullrequest._merge_call(command)
+    if not isinstance(argv, list):
+        return False
+    words = iter(shellcmd.without_redirections(argv[3:]))
+    pins = []
+    for word in words:
+        if word == "--match-head-commit":
+            pins.append(next(words, ""))
+        elif word.startswith("--match-head-commit="):
+            pins.append(word.split("=", 1)[1])
+        elif pullrequest._takes_value(word):
+            next(words, None)
+    return pins == [head]
 
 
 def _diff_of(ctx: GitContext, record: dict[str, Any], base: str, branch: str) -> _Diff:

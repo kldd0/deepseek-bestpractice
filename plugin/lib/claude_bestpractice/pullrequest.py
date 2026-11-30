@@ -1213,12 +1213,13 @@ def _about_the_pull_request(ctx: GitContext, base: str, head: str) -> list[str]:
     problems: list[str] = []
     if not delivery.commits_since(ctx, base, head):
         problems.append(f"no commits on {head} over {base}")
-    said = evidence.red_problem(ctx, head)
-    if said:
-        problems.append(said)
-    unproven = evidence.unproven(ctx, head, delivery.merged_tree(ctx, head))
-    if unproven:
-        problems.append(unproven)
+    if config.load(ctx).verification_mode == "local":
+        said = evidence.red_problem(ctx, head)
+        if said:
+            problems.append(said)
+        unproven = evidence.unproven(ctx, head, delivery.merged_tree(ctx, head))
+        if unproven:
+            problems.append(unproven)
     if delivery.unverified_on(ctx, head):
         problems.append(f"{head} {delivery.UNVERIFIED}")
     return problems

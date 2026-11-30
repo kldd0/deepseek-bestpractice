@@ -2157,6 +2157,11 @@ def main() -> None:
             # `cd` left the shell in, under an identity this chat never started a session as.
             merge: dict = {"named": named, "number": ours, "session": event.session_id}
             if gated is None:
+                if config.load(here).verification_mode == "github":
+                    deny(ctx, rec, "GitHub verification needs a registered target PR in its own "
+                         "checkout; no hosted proof or head pin can be checked for this target. "
+                         "Open/register the PR from its branch with claude-bp-ship --pr, then "
+                         "merge with --match-head-commit on the verified SHA.")
                 # Somebody else's pull request: nothing checked here is about it (#135).
                 # Still taken off what the word covers, once it has merged.
                 merge["cover"] = pullrequest.bind(ctx, named, cover)
@@ -2177,7 +2182,7 @@ def main() -> None:
                 # checks on GitHub, its base, the word against its diff, its size and places,
                 # its migrations (decision 0120).
                 judged = mergecheck.judge(here, gated, base, pr_branch, event.session_id,
-                                          event.transcript_path)
+                                          event.transcript_path, command)
                 problems += judged.problems
                 # What the founder's status line says of it, as it stands now (#309).
                 pullrequest.refresh_blockers(here, pr_branch, problems)

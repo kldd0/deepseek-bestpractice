@@ -318,7 +318,7 @@ def ready(ctx: GitContext, base: str, merging: bool = False) -> list[str]:
     was stopped since on a tree with more in it, and files outside the pull request are no part
     of it then (#309). Without such a pass the tree is all the evidence there is, as before.
     """
-    from . import evidence
+    from . import config, evidence
 
     merged = merged_tree(ctx, ctx.branch) if merging else ""
     problems: list[str] = []
@@ -330,12 +330,13 @@ def ready(ctx: GitContext, base: str, merging: bool = False) -> list[str]:
     # This branch's record only. A tree keeps the record of the branch it was on, and asked
     # about every branch, a `pytest` that went red on `A` refused the merge of `B` checked out
     # after it, while the run that clears it was `A`'s to make (#290).
-    said = evidence.red_problem(ctx, ctx.branch)
-    if said:
-        problems.append(said)
-    unproven = evidence.unproven(ctx, merged_tree=merged)
-    if unproven:
-        problems.append(unproven)
+    if config.load(ctx).verification_mode == "local":
+        said = evidence.red_problem(ctx, ctx.branch)
+        if said:
+            problems.append(said)
+        unproven = evidence.unproven(ctx, merged_tree=merged)
+        if unproven:
+            problems.append(unproven)
     if _unverified_here(ctx):
         problems.append(f"this branch {UNVERIFIED}")
     left = _uncommitted_in_the_way(ctx, base, merged)

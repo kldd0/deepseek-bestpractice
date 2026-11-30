@@ -1233,7 +1233,8 @@ def main() -> None:
     deadline = time.time() + witness.timeout_for()
     # Whether the founder typed while a suite ran, which stopped it: no verdict, either way.
     cut_short = False
-    if gates["evidence_gate"] and not let_go and paused is None and not at_work:
+    github_verification = cfg.verification_mode == "github"
+    if gates["evidence_gate"] and not github_verification and not let_go and paused is None and not at_work:
         try:
             with witness.until_spoken(listening.heard):
                 verdict = evidence.verify(ctx, cfg.artifact_globs, changed, cfg.test_command,
@@ -1330,7 +1331,8 @@ def main() -> None:
         # A merge the founder's word covers, waiting only on a run this Stop just made pass:
         # ending the turn was how to get that run, so the block the merge met is answered
         # by it, and nothing else wakes the session to make the merge (#381, #382).
-        verified = paused is None and not at_work and not let_go and not unverified_reason
+        verified = (not github_verification and paused is None and not at_work
+                    and not let_go and not unverified_reason)
         waiting_merge = (pullrequest.merge_waiting_on_the_run(ctx, ctx.branch)
                          if verified and cfg.manage_pull_requests else "")
         if waiting_merge:
@@ -1350,6 +1352,9 @@ def main() -> None:
             sys.stderr.write(
                 "claude-bestpractice: finishing UNVERIFIED — nothing in this tree has changed "
                 "since it was let go, so nothing was run again.\n")
+        elif github_verification:
+            sys.stderr.write("claude-bestpractice: local tests were not run (verification_mode github); "
+                             "merge requires successful GitHub CI on its exact head.\n")
         elif unverified_reason:
             _give_up(ctx, rec, unverified_reason, changed)
             _let_go(ctx, rec, seen, said)
