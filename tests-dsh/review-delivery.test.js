@@ -23,7 +23,7 @@ function fixture(extra = {}, bridgeOptions = {}) {
   const review = createReviewDelivery(ctx, bridge, {onDelivered:async data => acks.push(data)})
   const state = {agent:child, life}
   const task = review.authorize(parent, abort.signal)
-  const prepare = (text = task, modelSelection = route) => review.prepare(state, {content:[{type:'text',text}]}, {
+  const prepare = (text = task, modelSelection = route, extra = []) => review.prepare(state, {content:[{type:'text',text}, ...extra]}, {
     turn:1,step:1,signal:abort.signal,modelSelection,
   })
   const lines = [{number:1,text:'diff --git a/foo b/foo'}]
@@ -64,6 +64,18 @@ test('authorization is exact-task, checkout, route, fresh nonfork preset and one
     assert.equal(await other.prepare(), undefined)
     assert.deepEqual(other.calls,[])
   }
+})
+
+test('only the exact native delivery guidance may follow the grant task', async () => {
+  const f = fixture()
+  const official = {type:'text',text:'Your final answer is delivered automatically if your parent is still online. Include the result and relevant evidence in that answer; the parent does not receive your full transcript, tool output, or reasoning. If your last action is a message to your parent, the completion notice omits your final answer; include the result and relevant evidence in that message.'}
+  const extra = {type:'text',text:'Unexpected directive.'}
+  for (const blocks of [[extra], [{...official,text:official.text + ' '}], [{...official,type:'other'}],
+    [official, extra], [extra, official], [official, official]]) {
+    assert.equal(await f.prepare(undefined, route, blocks), undefined)
+  }
+  assert.match((await f.prepare(undefined, route, [official])).content[0].text, /Canonical committed PR review material/)
+  assert.equal(await f.prepare(undefined, route, [official]), undefined)
 })
 
 test('no receipt for a path alone, noncanonical reads, cancelled requests, retry or bad settlement', async () => {

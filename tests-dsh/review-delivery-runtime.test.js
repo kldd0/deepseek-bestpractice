@@ -41,17 +41,28 @@ async function check(persistent) {
     if (persistent) {
       const pkg = mod('session-persistence-jsonl')
       await root.plugin(pkg, pkg.Config({root:path.join(temp, 'history'),compression:'zstd'}))
+      await root.plugin(mod('tool-subagent'), {provider:'spawn',toolName:'bestpractice_agent',agentPreset:'bp-independent-reviewer',
+        allowedAgentPresets:['bp-independent-reviewer']})
     }
     const opts = {provider:'local-review-fixture', model:'offline'}
     const finished = Promise.withResolvers(), observed = [], native = []
+    let parentId
     class OfflineAdapter extends LlmAdapter {
       async *stream(req) {
-        assert.ok(isAgentLoopRequest(req)); observed.push(req)
+        assert.ok(isAgentLoopRequest(req))
+        if (req.sessionId === parentId) {
+          yield {type:'text-delta', index:0, text:'fixture received the child result'}
+          yield {type:'finish', reason:{kind:'stop'}}
+          return
+        }
+        observed.push(req)
         const position = observed.length
         if (position === 1 || position === 2) {
-          const args = position === 1 ? {file_path:manifest.path, offset:1, limit:2} : {file_path:manifest.path, offset:totalLines, limit:1}
+          const taskMessage = req.messages.find(m => m.source.kind === 'user' && m.content[0]?.text === task)
+          assert.equal(taskMessage.content.length, persistent ? 2 : 1)
+          assert.equal(req.messages.some(m => m.source.kind === 'deepseek-bestpractice' && m.source.hook === 'ReviewMaterial'), true, 'native task did not receive ReviewMaterial')
           assert.equal(JSON.stringify(req.messages).includes(manifest.delivery_token), false)
-          assert.equal(req.messages.some(m => m.source.kind === 'deepseek-bestpractice' && m.source.hook === 'ReviewMaterial'), true)
+          const args = position === 1 ? {file_path:manifest.path, offset:1, limit:2} : {file_path:manifest.path, offset:totalLines, limit:1}
           if (position === 2) assert.ok(req.messages.some(m => m.role === 'tool' && m.content[0].text.includes('1: diff --git a/demo b/demo')))
           yield {type:'tool-call-delta', index:0, id:'read-' + position, name:'read', argumentsDelta:JSON.stringify(args)}
           yield {type:'finish', reason:{kind:'tool-calls'}}
@@ -103,18 +114,29 @@ async function check(persistent) {
       installLifecycle(ctx, bridge, undefined, { ...review, event(...args) { const p = review.event(...args); if (p) work.push(p) } })
     }})
     const parent = await root.agents.create({sessionId:randomUUID(), meta:{cwd:dir}, agentOptions:opts})
+    parentId = parent.agent.session.id
     const task = review.authorize(parent.agent, new AbortController().signal)
     assert.ok(task)
-    const childId = randomUUID()
+    const reservedId = randomUUID()
     let childSession
     root.on('session/event', (session, event) => {
-      if (session.id !== childId) return
+      if (session.header.parentSession !== parentId) return
       childSession = session
       if (event.type === 'tool/result') native.push(event)
       if (event.type === 'turn/end') finished.resolve(event.data.reason)
     })
-    await root.subagents.startActivation({parent:parent.agent,provider:'spawn',childId,label:'Offline proof',
-      agentPreset:'bp-independent-reviewer',prompt:[{type:'text',text:task}],delivery:'caller',signal:AbortSignal.timeout(10000)})
+    const signal = AbortSignal.timeout(10_000)
+    if (persistent) {
+      const { results } = await root.tools.execute({agent:parent.agent, signal, calls:[{type:'tool-call',
+        id:randomUUID(), name:'bestpractice_agent', arguments:JSON.stringify({
+          description:'Offline proof', prompt:task, agent_preset:'bp-independent-reviewer',
+        })}]})
+      assert.equal(results[0].result.isError, false, JSON.stringify(results[0].result))
+      assert.equal(results[0].result.meta?.kind, 'activation')
+    } else {
+      await root.subagents.startActivation({parent:parent.agent,provider:'spawn',childId:reservedId,label:'Offline proof',
+        agentPreset:'bp-independent-reviewer',prompt:[{type:'text',text:task}],delivery:'caller',signal})
+    }
     const timeout = setTimeout(() => finished.reject(new Error('isolated DSH loop did not finish')), 7000)
     let reason
     try { reason = await finished.promise } finally { clearTimeout(timeout) }
@@ -124,7 +146,7 @@ async function check(persistent) {
     assert.equal(native.length, 2)
     assert.equal(acks.length, 1)
     assert.deepEqual(recorded, [persistent])
-    if (persistent) assert.match((await root.sessionPersistence.stat(childId)).location.path, /\.jsonl\.zstd$/)
+    if (persistent) assert.match((await root.sessionPersistence.stat(childSession.id)).location.path, /\.jsonl\.zstd$/)
     assert.deepEqual(confined, Array(persistent ? 3 : 2).fill(childSession))
     const reviewed = spawnSync('python3', ['-I','-S','-B','-X','utf8','-c',
       'import sys,json; sys.path.insert(0,sys.argv[1]); from claude_bestpractice import gitctx,mergecheck; ctx=gitctx.resolve("."); print(json.dumps(mergecheck._reviewed(ctx,ctx.branch)))',

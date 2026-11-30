@@ -7,6 +7,15 @@ const routeMatches = (a, b) => a?.provider && a?.model && a.provider === b?.prov
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 const manifestKeys = ['branch', 'base', 'merge_base', 'head', 'patch_id', 'sha256', 'bytes']
 
+// dsh-subagent's withResultDeliveryGuidance appends this exact block for
+// parent delivery. Any other extra content invalidates the grant match.
+const deliveryGuidance = { type: 'text', text: 'Your final answer is delivered automatically if your parent is still online. Include the result and relevant evidence in that answer; the parent does not receive your full transcript, tool output, or reasoning. If your last action is a message to your parent, the completion notice omits your final answer; include the result and relevant evidence in that message.' }
+
+function matchesTask(content, task) {
+  const prompt = { type: 'text', text: task }
+  return isDeepStrictEqual(content, [prompt]) || isDeepStrictEqual(content, [prompt, deliveryGuidance])
+}
+
 function validManifest(m) {
   return m && typeof m.path === 'string' && isAbsolute(m.path) && !/[\x00-\x1f\x7f]/.test(m.path) &&
     typeof m.branch === 'string' && m.branch.length > 0 && m.branch.length <= 1024 &&
@@ -94,7 +103,7 @@ export function createReviewDelivery(ctx, bridge, { onDelivered } = {}) {
       if (header.origin !== 'subagent' || header.agentPreset !== 'bp-independent-reviewer' || header.isSeeded !== false ||
           agent.session.inheritedEventCount !== 0 || position.turn !== 1 || position.step !== 1) return
       const parent = ctx.agents.get(header.parentSession), grant = grants.get(parent)
-      if (!grant || grant.expires <= Date.now() || !isDeepStrictEqual(task?.content, [{ type: 'text', text: grant.task }]) ||
+      if (!grant || grant.expires <= Date.now() || !matchesTask(task?.content, grant.task) ||
           !routeMatches(grant.route, position.modelSelection) || !routeMatches(grant.route, parent.model.current()) ||
           !current(parent, grant.cwd) || !current(agent, grant.cwd)) return
       grants.delete(parent)
