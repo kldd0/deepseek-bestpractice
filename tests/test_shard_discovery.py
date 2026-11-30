@@ -69,6 +69,34 @@ class TestShardDiscovery(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return self.executed()
 
+    def test_empty_partition_is_not_green_but_empty_group_can_accompany_tests(self):
+        script = (
+            "import sys; from pathlib import Path; from tools import run_tests as r; "
+            "r.ROOT = Path(sys.argv.pop(1)); r.TESTS = r.ROOT / 'tests'; "
+            "raise SystemExit(r.main())"
+        )
+        for bounded in (False, True):
+            if bounded and os.name != "posix":
+                continue
+            with self.subTest(bounded=bounded), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                tests = root / "tests"
+                tests.mkdir()
+                (tests / "test_empty.py").write_text("import unittest\n", encoding="utf-8")
+                command = [sys.executable, "-c", script, str(root), "-j", "2"]
+                if bounded:
+                    command += ["--minutes", "10"]
+                empty = subprocess.run(command, cwd=run_tests.ROOT, capture_output=True,
+                                       text=True, timeout=15)
+                self.assertEqual(empty.returncode, 1, empty.stdout + empty.stderr)
+                self.assertIn("zero test cases", empty.stderr)
+                (tests / "test_real.py").write_text(
+                    "import unittest\nclass Case(unittest.TestCase):\n"
+                    "    def test_real(self): pass\n", encoding="utf-8")
+                mixed = subprocess.run(command, cwd=run_tests.ROOT, capture_output=True,
+                                       text=True, timeout=15)
+                self.assertEqual(mixed.returncode, 0, mixed.stdout + mixed.stderr)
+
     def test_six_partitions_run_exactly_the_serial_discovery(self):
         serial = self.run_command(["-m", "unittest", "discover", "-s", "tests", "-t", "tests"],
                                   self.root)

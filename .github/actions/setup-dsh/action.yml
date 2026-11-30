@@ -8,10 +8,10 @@ runs:
       run: |
         set -eu
         prefix="$RUNNER_TEMP/bp-dsh-runtime"
-        npm install --prefix "$prefix" --no-audit --no-fund --no-package-lock @deepseek-ai/dsh@0.2.2-rc.5
-        # DSH's offline plugin installer invokes pnpm; do not rely on the runner image.
-        corepack enable pnpm
-        corepack prepare pnpm@12.11.2 --activate
-        pnpm --version
+        pnpm_version=12.11.2
+        # Install the CLI itself: a Corepack shim would look in the smoke child's empty HOME.
+        npm install --prefix "$prefix" --no-audit --no-fund --no-package-lock @deepseek-ai/dsh@0.2.2-rc.5 "pnpm@$pnpm_version"
+        echo "$prefix/node_modules/.bin" >> "$GITHUB_PATH"
+        echo "DSH_SMOKE_PNPM_VERSION=$pnpm_version" >> "$GITHUB_ENV"
         echo "DSH_INSTALL_DIR=$prefix/node_modules/@deepseek-ai/dsh" >> "$GITHUB_ENV"
         echo "DSH_NODE_EXECUTABLE=$(command -v node)" >> "$GITHUB_ENV"

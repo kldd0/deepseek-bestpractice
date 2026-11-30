@@ -63,6 +63,14 @@ function packedProfileEntry(app, profile, installAnchor, bundle) {
 
 function installTarball(tarball, options) {
   const { DSH_HOME, DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE } = options.env;
+  // Probe PATH with the installer's actual cwd and isolated HOME, not the setup shell's.
+  const expected = process.env.DSH_SMOKE_PNPM_VERSION;
+  if (expected !== undefined) {
+    options.env.COREPACK_ENABLE_NETWORK = '0';
+    const version = execFileSync('pnpm', ['--version'], options).trim();
+    assert.equal(version, expected, 'packed smoke resolved the wrong pnpm');
+    console.error(`Packed smoke: pnpm ${version} (Corepack network disabled)`);
+  }
   const profile = profileDir(DSH_HOME);
   fs.mkdirSync(profile, { recursive: true });
   // A fresh named profile would otherwise inherit DSH's standard bundles.

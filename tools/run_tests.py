@@ -34,6 +34,7 @@ from unittest.loader import VALID_MODULE_NAME
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = ROOT / "tests"
+EMPTY_SUITE = 5
 
 
 def weight(path: Path) -> int:
@@ -168,7 +169,12 @@ def _bounded_worker(fd: int, tests: Path, name: str) -> int:
 
     result = Runner(verbosity=2).run(load_shard(tests, [name]))
     phase("worker shutdown")
-    return int(not result.wasSuccessful())
+    return worker_status(result)
+
+
+def worker_status(result: unittest.TestResult) -> int:
+    """Keep empty discovery distinct from both a pass and a test failure."""
+    return 1 if not result.wasSuccessful() else 0 if result.testsRun else EMPTY_SUITE
 
 
 def _watch_exit(pid, stack):
@@ -259,16 +265,20 @@ def bounded_module(name: str, seconds: float, stopping=lambda: False) -> tuple[i
 
 def _report_results(pending, size, stopping):
     failed = False
+    ran = False
     for i, future in enumerate(as_completed(pending), 1):
         if stopping():
             break
         status, output = future.result()
-        result = "TIMEOUT" if status == 124 else "FAIL" if status else "OK"
+        ran = ran or status != EMPTY_SUITE
+        result = "EMPTY" if status == EMPTY_SUITE else "TIMEOUT" if status == 124 else "FAIL" if status else "OK"
         print(f"[{i}/{size}] {pending[future]}: {result}", flush=True)
-        if status:
+        if status not in (0, EMPTY_SUITE):
             failed = True
             print(output, file=sys.stderr, flush=True)
-    return int(failed)
+    if not ran and not stopping():
+        print("partition ran zero test cases", file=sys.stderr)
+    return int(failed or not ran)
 
 
 def _bounded_pool(modules, jobs, minutes, interrupted):
@@ -346,9 +356,11 @@ def unbounded_run(modules: list[tuple[str, int]], jobs: int) -> int:
     started = time.time()
     running = [(bucket, run(bucket)) for bucket in shards(modules, max(1, jobs))]
     failed: list[tuple[list[str], str]] = []
+    ran = False
     for bucket, proc in running:
         output = proc.communicate()[0] or ""
-        if proc.returncode != 0:
+        ran = ran or proc.returncode != EMPTY_SUITE
+        if proc.returncode not in (0, EMPTY_SUITE):
             failed.append((bucket, output))
 
     elapsed = time.time() - started
@@ -362,6 +374,9 @@ def unbounded_run(modules: list[tuple[str, int]], jobs: int) -> int:
         print("`make test` runs the same tests in one process — the gate is that one.", file=sys.stderr)
         return 1
 
+    if not ran:
+        print("partition ran zero test cases", file=sys.stderr)
+        return 1
     print(f"{len(modules)} discovery group(s) across {len(running)} shard(s): OK in {elapsed:.0f}s")
     return 0
 
@@ -371,5 +386,5 @@ if __name__ == "__main__":
         sys.exit(_bounded_worker(int(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]))
     if len(sys.argv) >= 4 and sys.argv[1] == "--worker":
         result = unittest.TextTestRunner(verbosity=0).run(load_shard(Path(sys.argv[2]), sys.argv[3:]))
-        sys.exit(int(not result.wasSuccessful()))
+        sys.exit(worker_status(result))
     sys.exit(main())

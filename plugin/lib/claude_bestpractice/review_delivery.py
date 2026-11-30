@@ -6,9 +6,10 @@ import os
 from pathlib import Path
 import re
 import secrets
+import subprocess
 import time
 
-from . import host, mergecheck, review_material, store
+from . import gitctx, host, mergecheck, review_material, store
 
 FIELDS = ("branch", "base", "merge_base", "head", "patch_id", "sha256", "bytes")
 MAX_BYTES = 1024 * 1024
@@ -34,13 +35,21 @@ def _short_string(value) -> bool:
     return isinstance(value, str) and 0 < len(value) <= 256
 
 
-def _matches_checkout(root: Path, cwd) -> bool:
-    if not isinstance(cwd, str) or not cwd:
-        return False
+def _checkout_cwd(ctx, cwd) -> Path | None:
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        return None
     try:
-        return Path.cwd().resolve() == Path(cwd).resolve() == root.resolve()
-    except RuntimeError:  # Older pathlib raises this for symlink loops.
-        return False
+        actual = Path.cwd().resolve(strict=True)
+        if actual != Path(cwd).resolve(strict=True):
+            return None
+        # A directory below the root can itself be another checkout. Ask Git,
+        # rather than inferring identity from containment or the shared store.
+        checkout = gitctx.resolve(actual)
+        if checkout.worktree_root == ctx.worktree_root and checkout.common_dir == ctx.common_dir:
+            return actual
+    except (RuntimeError, subprocess.TimeoutExpired):  # GitError or symlink loop, or Git timed out.
+        return None
+    return None
 
 
 def _bound_identity(ctx, req: dict) -> dict | None:
@@ -49,9 +58,10 @@ def _bound_identity(ctx, req: dict) -> dict | None:
         return None
     if not _short_string(parent) or parent == child or not ctx.branch:
         return None
-    if not _matches_checkout(ctx.worktree_root, req.get("cwd")):
+    cwd = _checkout_cwd(ctx, req.get("cwd"))
+    if cwd is None:
         return None
-    return {"child": child, "parent": parent, "cwd": str(ctx.worktree_root)}
+    return {"child": child, "parent": parent, "cwd": str(cwd), "worktree": str(ctx.worktree_root)}
 
 
 def _token_key(token: str) -> str:
