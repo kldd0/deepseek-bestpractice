@@ -359,6 +359,12 @@ class TestTheRouteIsReadOffTheDiff(DiffCase):
         self.reviewed()
         self.assert_merges()
 
+    def test_dsh_reviewer_start_without_delivered_material_does_not_credit_the_pr(self):
+        self.ready({"src/big.py": self.BIG})
+        with mock.patch.dict(os.environ, {"BESTPRACTICE_HOST": "dsh"}):
+            self.reviewed()
+        self.assertIn(mergecheck.UNREVIEWED, self.refused())
+
     def test_a_code_commit_after_the_review_asks_for_another(self):
         self.ready({"src/big.py": self.BIG})
         self.reviewed()

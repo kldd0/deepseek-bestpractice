@@ -92,7 +92,10 @@ def main() -> None:
     ctx = hookio.repo(event.cwd or os.getcwd())
     # The one event that names the agent's kind: a reviewer starting here is the review a merge
     # past the short path waits for, on the diff the branch has now (decision 0120).
-    mergecheck.note_a_review(ctx, str(event.raw.get("agent_type") or ""))
+    # DSH prepares this brief before the child receives its first step. A preset
+    # alone cannot prove which PR material reached the reviewer.
+    if not host.dsh():
+        mergecheck.note_a_review(ctx, str(event.raw.get("agent_type") or ""))
 
     # DSH gives the child its own session id. Read the creator's material
     # for this brief only; never register or operate on its behalf.

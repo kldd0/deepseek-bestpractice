@@ -409,14 +409,18 @@ def _route(ctx: GitContext, diff: _Diff, branch: str, patch: str, judged: Judged
 def note_a_review(ctx: GitContext, agent_type: str) -> None:
     """Record that an `independent-reviewer` started in this tree on the diff its branch's pull
     request has now. Called at SubagentStart, the one event that names the agent's kind."""
-    from . import evidence
-
     if agent_type.rsplit(":", 1)[-1] != REVIEWER or not ctx.branch:
         return
     # At the tree's own HEAD, which is what the agent reads; the pushed copy may be behind it.
     patch = patch_of(ctx, _record_here(ctx), "HEAD")
-    if not patch:
-        return
+    if patch:
+        _keep_review(ctx, patch)
+
+
+def _keep_review(ctx: GitContext, patch: str) -> bool:
+    """Keep the already determined patch, never re-resolve a moving ref here."""
+    from . import evidence
+
     path = store.tier_b(ctx, REVIEWS_DIR, f"{evidence._record_name(ctx.branch)}.json")
     try:
         with store.guarded_json(path, default={}) as box:
@@ -427,7 +431,8 @@ def note_a_review(ctx: GitContext, agent_type: str) -> None:
     except (store.LockTimeout, OSError):
         # The agent starts all the same (`subagent-brief` fails open); the merge then asks for
         # a review this record would have shown, which is one more spawn and nothing worse.
-        return
+        return False
+    return True
 
 
 def _record_here(ctx: GitContext) -> dict[str, Any]:
