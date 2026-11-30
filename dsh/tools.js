@@ -1,5 +1,5 @@
 import { isAbsolute, sep } from 'node:path'
-import { diagnostic, hookContext, message } from './lifecycle-support.js'
+import { diagnostic, hookContext, message, untilAbort } from './lifecycle-support.js'
 import { normalizeTool } from './tool-names.js'
 import { dialogAnswer, editResponse, permissionDenied, shellSucceeded } from './tool-results.js'
 
@@ -43,6 +43,26 @@ function preDecision(result) {
 export function installTools(ctx, bridge) {
   const checked = new WeakSet(), payloads = new WeakMap(), parallelAt = new WeakMap(), exaAt = new WeakMap()
   const interruptTargets = new WeakMap(), pauseWrites = new WeakMap()
+  const openTurns = new WeakMap(), closedSessions = new WeakSet()
+  function close(session) {
+    closedSessions.add(session)
+    openTurns.get(session)?.resolve()
+    openTurns.delete(session)
+  }
+  ctx.on('session/disposed', close)
+  ctx.on('agent/disposed', ({ agent }) => close(agent.session))
+  ctx.on('session/event', (session, { type, data, seq }) => {
+    if (type !== 'turn/start' && type !== 'turn/end') return
+    if (closedSessions.has(session) || !session.isOwnSeq(seq)) return
+    const turn = openTurns.get(session)
+    if (type === 'turn/start') {
+      turn?.resolve() // An unmatched replacement cannot confirm the earlier turn.
+      openTurns.set(session, { number: data.turn, ...Promise.withResolvers() })
+    } else if (turn?.number === data.turn) {
+      openTurns.delete(session)
+      turn.resolve(data.reason)
+    }
+  })
   const lifetime = new AbortController()
   ctx.on('dispose', () => lifetime.abort())
   const signalOf = exec => AbortSignal.any([exec.signal, lifetime.signal])
@@ -122,11 +142,23 @@ export function installTools(ctx, bridge) {
     const root = subagents.rootOf(exec.agent)
     const rows = await subagents.listDescendants(root.id, signal)
     const child = rows.find(row => row.id === id && row.kind === 'child' && row.mode === 'continuable')
-    // The native tool may return accepted:true for a missing or idle target.
-    // Take the catalog label and current turn status before dispatch cancels it.
-    if (!signal.aborted && child && ctx.agents.get(id)?.status === 'running') {
-      interruptTargets.set(exec, { task_id: id, task_type: 'local_agent', command: child.label })
-    }
+    const agent = child && ctx.agents.get(id)
+    if (signal.aborted || agent?.status !== 'running') return
+    const session = agent.session, turn = openTurns.get(session)
+    // A turn already underway at bundle mount has no observed opening event.
+    if (turn) interruptTargets.set(exec, { agent, session, turn,
+      response: { task_id: id, task_type: 'local_agent', command: child.label } })
+  }
+
+  async function recordInterrupt(exec, { agent, session, turn, response }) {
+    const signal = AbortSignal.any([signalOf(exec), AbortSignal.timeout(15_000)])
+    const reason = await untilAbort(turn.promise, signal)
+    // rc.5 only acknowledges a request. A parent abort of this exact turn is
+    // consistent with it, not proof of callId: concurrent ancestors share that cause.
+    if (reason?.kind !== 'aborted' || reason.reason?.kind !== 'parent') return
+    const current = () => !signal.aborted && !closedSessions.has(session) &&
+      ctx.agents.get(response.task_id) === agent && agent.session === session
+    if (current()) await post(exec, { task_id: response.task_id }, response, current)
   }
 
   ctx.on('tools/execute', (exec, next) => {
@@ -153,8 +185,9 @@ export function installTools(ctx, bridge) {
     return next()
   })
 
-  async function post(exec, toolInput, response) {
+  async function post(exec, toolInput, response, current) {
     const data = payloads.get(exec) ?? await payload(exec, 'PostToolUse')
+    if (current && !current()) return ''
     const r = await bridge.run('pr-opened', { ...data, hook_event_name: 'PostToolUse', tool_input: toolInput, tool_response: response }, { signal: signalOf(exec), timeout: 15000 })
     return hookContext(r, 'PostToolUse')
   }
@@ -201,7 +234,7 @@ export function installTools(ctx, bridge) {
         let writes = pauseWrites.get(exec.agent)
         if (!writes) pauseWrites.set(exec.agent, writes = new Set())
         // Register before yielding: DSH does not await tools/result observers.
-        const write = post(exec, { task_id: target.task_id }, target)
+        const write = recordInterrupt(exec, target)
         writes.add(write)
         try { await write }
         finally { writes.delete(write) }
