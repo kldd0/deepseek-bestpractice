@@ -57,7 +57,7 @@ export function installTools(ctx, bridge) {
     const turn = openTurns.get(session)
     if (type === 'turn/start') {
       turn?.resolve() // An unmatched replacement cannot confirm the earlier turn.
-      openTurns.set(session, { number: data.turn, ...Promise.withResolvers() })
+      openTurns.set(session, { number: data.turn, requests: 0, ...Promise.withResolvers() })
     } else if (turn?.number === data.turn) {
       openTurns.delete(session)
       turn.resolve(data.reason)
@@ -146,7 +146,9 @@ export function installTools(ctx, bridge) {
     if (signal.aborted || agent?.status !== 'running') return
     const session = agent.session, turn = openTurns.get(session)
     // A turn already underway at bundle mount has no observed opening event.
-    if (turn) interruptTargets.set(exec, { agent, session, turn,
+    if (!turn) return
+    turn.requests++
+    interruptTargets.set(exec, { agent, session, turn,
       response: { task_id: id, task_type: 'local_agent', command: child.label } })
   }
 
@@ -154,9 +156,10 @@ export function installTools(ctx, bridge) {
     const signal = AbortSignal.any([signalOf(exec), AbortSignal.timeout(15_000)])
     const reason = await untilAbort(turn.promise, signal)
     // rc.5 only acknowledges a request. A parent abort of this exact turn is
-    // consistent with it, not proof of callId: concurrent ancestors share that cause.
+    // consistent with it, not proof of callId: concurrent requests share that cause.
+    // Once the turn ends no more snapshots can add to its count. Do not pick a winner.
     if (reason?.kind !== 'aborted' || reason.reason?.kind !== 'parent') return
-    const current = () => !signal.aborted && !closedSessions.has(session) &&
+    const current = () => turn.requests === 1 && !signal.aborted && !closedSessions.has(session) &&
       ctx.agents.get(response.task_id) === agent && agent.session === session
     if (current()) await post(exec, { task_id: response.task_id }, response, current)
   }
