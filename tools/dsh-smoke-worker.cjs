@@ -86,7 +86,8 @@ async function exercise(root, agent, bundle) {
 // Desktop ships its runtime bootstrap inside ASAR. A plain Node child cannot
 // resolve that virtual path; stage the installed, self-contained worker unchanged.
 async function exercisePtc(root, agent, count, bundle) {
-  const bootstrapPath = path.join(path.dirname(repo), 'ptc-process.mjs');
+  // Linux gives the worker a private /tmp; the disposable workspace itself is mounted.
+  const bootstrapPath = path.join(repo, 'ptc-process.mjs');
   fs.copyFileSync(cli.resolve('@deepseek-ai/dsh-ptc-runtime-node/process'), bootstrapPath);
   const runtime = await root.plugin(dsh('dsh-ptc-runtime-node').default,
     { launch: { kind: 'node-script', executable: process.env.SMOKE_NODE, bootstrapPath } });
