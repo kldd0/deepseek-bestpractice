@@ -188,16 +188,7 @@ def judge(ctx: GitContext, record: dict[str, Any], base: str, branch: str, sessi
         return judged
     deadline = time.monotonic() + NETWORK_SECONDS
     if github_verification:
-        from . import hosted
-
-        if not _pins_head(command, diff.head):
-            judged.problems.append("GitHub verification requires --match-head-commit " + diff.head)
-        number = int(record.get("number") or 0)
-        problem = (hosted.problem(ctx, diff.head, require_clean=True, deadline=deadline,
-                                  expected_pr=number) if number > 0 else
-                   "GitHub verification needs the registered target PR number")
-        if problem:
-            judged.problems.append(problem)
+        judged.problems.extend(_hosted_at_head(ctx, record, diff.head, command, deadline))
     else:
         _green_at_head(ctx, branch, diff.head, judged)
         _github(ctx, int(record.get("number") or 0), diff.head, deadline, judged)
@@ -208,6 +199,23 @@ def judge(ctx: GitContext, record: dict[str, Any], base: str, branch: str, sessi
         _route(ctx, diff, branch, patch, judged)
         _founders_word_on(ctx, record, diff, session_id, transcript_path, judged)
     return judged
+
+
+def _hosted_at_head(ctx: GitContext, record: dict, head: str, command: str,
+                    deadline: float) -> list[str]:
+    """The remote source needs both CI provenance and an atomic condition on the merge."""
+    from . import hosted
+
+    problems = []
+    if not _pins_head(command, head):
+        problems.append("GitHub verification requires --match-head-commit " + head)
+    number = int(record.get("number") or 0)
+    if number <= 0:
+        return problems + ["GitHub verification needs the registered target PR number"]
+    problem = hosted.problem(ctx, head, require_clean=True, deadline=deadline, expected_pr=number)
+    if problem:
+        problems.append(problem)
+    return problems
 
 
 def _pins_head(command: str, head: str) -> bool:
