@@ -65,51 +65,39 @@ def prepare(cwd: Path | str, *, max_bytes: int | None = None) -> ReviewMaterial:
     try:
         if _GIT_REDIRECTS.intersection(os.environ):
             raise ReviewMaterialError("Git environment overrides prevent a trusted snapshot")
-        ctx = gitctx.resolve(cwd)
-        deadline = time.monotonic() + _TIMEOUT
-
-        def git(*args: str, **kwargs) -> bytes | None:
-            return _git(ctx.worktree_root, args, deadline, **kwargs)
-
-        # Check that the branch resolved for this checkout still matches its observed HEAD.
-        branch = git("symbolic-ref", "--quiet", "HEAD")
-        ref = f"refs/heads/{ctx.branch}"
-        if branch != os.fsencode(ref) + b"\n":
-            raise ReviewMaterialError("review requires a checked-out branch")
-        observed = (git("rev-parse", "--verify", f"{ref}^{{commit}}") or b"").strip()
-        if not _OID.fullmatch(observed) or observed.decode("ascii") != ctx.head:
-            raise ReviewMaterialError("cannot pin the checkout HEAD")
-        head = observed.decode("ascii")
-        record = mergecheck._record_here(ctx)
-        base = _base(git, record)
-        if len(base) != len(head):
-            raise ReviewMaterialError("base and head have different object formats")
-        if (git("for-each-ref", "--format=%(refname)", "refs/replace") != b""
-                or os.path.lexists(ctx.common_dir / "info" / "grafts")):
-            raise ReviewMaterialError("Git history overrides prevent a trusted snapshot")
-        parents = (git("merge-base", "--all", base, head) or b"").split()
-        if len(parents) != 1 or not _OID.fullmatch(parents[0]):
-            raise ReviewMaterialError("cannot pin a unique merge base")
-
-        patch_id = _patch_id(git, base, head)
-        merge_base = parents[0].decode("ascii")
-        patch = _canonical_diff(ctx, merge_base, head, deadline, max_bytes)
-        if not patch:
-            raise ReviewMaterialError("review diff is empty")
-        digest = hashlib.sha256(patch).hexdigest()
-        common = ctx.common_dir.resolve(strict=True)
-        worktrees = git("worktree", "list", "--porcelain", "-z") or b""
-        roots = [Path(os.fsdecode(item[9:])).resolve() for item in worktrees.split(b"\0")
-                 if item.startswith(b"worktree ")]
-        if ctx.worktree_root not in roots or any(
-            common.is_relative_to(root) and common.relative_to(root).parts[:1] != (".git",)
-            for root in roots
-        ):
-            raise ReviewMaterialError("Git storage is not outside tracked worktree paths")
-        path = _publish(common, digest, patch)
-        return ReviewMaterial(str(path), ctx.branch, base, merge_base, head, patch_id, digest, len(patch))
+        return _prepare(gitctx.resolve(cwd), max_bytes)
     except (OSError, gitctx.GitError, subprocess.SubprocessError, TypeError, ValueError) as exc:
         raise ReviewMaterialError("cannot safely prepare review material") from exc
+
+
+def _prepare(ctx: gitctx.GitContext, max_bytes: int) -> ReviewMaterial:
+    deadline = time.monotonic() + _TIMEOUT
+
+    def git(*args: str, **kwargs) -> bytes | None:
+        return _git(ctx.worktree_root, args, deadline, **kwargs)
+
+    head = _head(git, ctx)
+    base = _base(git, mergecheck._record_here(ctx))
+    merge_base = _merge_base(git, ctx, base, head)
+    patch_id = _patch_id(git, base, head)
+    patch = _canonical_diff(ctx, merge_base, head, deadline, max_bytes)
+    if not patch:
+        raise ReviewMaterialError("review diff is empty")
+    digest = hashlib.sha256(patch).hexdigest()
+    path = _publish(_artifact_root(git, ctx), digest, patch)
+    return ReviewMaterial(str(path), ctx.branch, base, merge_base, head, patch_id, digest, len(patch))
+
+
+def _head(git, ctx: gitctx.GitContext) -> str:
+    # Check that the branch resolved for this checkout still matches its observed HEAD.
+    branch = git("symbolic-ref", "--quiet", "HEAD")
+    ref = f"refs/heads/{ctx.branch}"
+    if branch != os.fsencode(ref) + b"\n":
+        raise ReviewMaterialError("review requires a checked-out branch")
+    observed = (git("rev-parse", "--verify", f"{ref}^{{commit}}") or b"").strip()
+    if not _OID.fullmatch(observed) or observed.decode("ascii") != ctx.head:
+        raise ReviewMaterialError("cannot pin the checkout HEAD")
+    return observed.decode("ascii")
 
 
 def _base(git, record) -> str:
@@ -120,18 +108,47 @@ def _base(git, record) -> str:
             continue
         if not isinstance(name, str) or git("check-ref-format", f"refs/heads/{name}") is None:
             raise ReviewMaterialError("invalid target in the PR record")
-        refs = ((f"origin/{name}", f"refs/remotes/origin/{name}"),
-                (name, f"refs/heads/{name}"))
-        for shorthand, full in refs:
-            out = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{shorthand}^{{commit}}")
-            oid = (out or b"").strip()
-            if _OID.fullmatch(oid):
-                trusted = git("rev-parse", "--verify", "--quiet", f"{full}^{{commit}}")
-                if (trusted or b"").strip() != oid:
-                    raise ReviewMaterialError("the PR target does not resolve to its branch")
-                return oid.decode("ascii")
+        base = (_target_oid(git, f"origin/{name}", f"refs/remotes/origin/{name}")
+                or _target_oid(git, name, f"refs/heads/{name}"))
+        if base:
+            return base
     raise ReviewMaterialError("cannot pin the PR base")
 
+
+def _target_oid(git, shorthand: str, full: str) -> str:
+    found = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{shorthand}^{{commit}}")
+    oid = (found or b"").strip()
+    if not _OID.fullmatch(oid):
+        return ""
+    trusted = git("rev-parse", "--verify", "--quiet", f"{full}^{{commit}}")
+    if (trusted or b"").strip() != oid:
+        raise ReviewMaterialError("the PR target does not resolve to its branch")
+    return oid.decode("ascii")
+
+
+def _merge_base(git, ctx: gitctx.GitContext, base: str, head: str) -> str:
+    if len(base) != len(head):
+        raise ReviewMaterialError("base and head have different object formats")
+    if (git("for-each-ref", "--format=%(refname)", "refs/replace") != b""
+            or os.path.lexists(ctx.common_dir / "info" / "grafts")):
+        raise ReviewMaterialError("Git history overrides prevent a trusted snapshot")
+    parents = (git("merge-base", "--all", base, head) or b"").split()
+    if len(parents) != 1 or not _OID.fullmatch(parents[0]):
+        raise ReviewMaterialError("cannot pin a unique merge base")
+    return parents[0].decode("ascii")
+
+
+def _artifact_root(git, ctx: gitctx.GitContext) -> Path:
+    common = ctx.common_dir.resolve(strict=True)
+    worktrees = git("worktree", "list", "--porcelain", "-z") or b""
+    roots = [Path(os.fsdecode(item[9:])).resolve() for item in worktrees.split(b"\0")
+             if item.startswith(b"worktree ")]
+    if ctx.worktree_root not in roots or any(
+        common.is_relative_to(root) and common.relative_to(root).parts[:1] != (".git",)
+        for root in roots
+    ):
+        raise ReviewMaterialError("Git storage is not outside tracked worktree paths")
+    return common
 
 def _patch_id(git, base: str, head: str) -> str:
     # Same pipeline as mergecheck.patch_of, including its text-mode newline handling. Do
@@ -188,27 +205,29 @@ def _git(cwd: Path, args: tuple[str, ...], deadline: float, *, env: dict[str, st
         return proc.stdout if proc.returncode in codes else None
     with subprocess.Popen(argv, cwd=cwd, env=resolved_env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-        assert proc.stdout is not None
-        data = bytearray()
         try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(proc.stdout, selectors.EVENT_READ)
-                while selector.select(max(0, deadline - time.monotonic())):
-                    block = os.read(proc.stdout.fileno(), min(65536, limit - len(data) + 1))
-                    if not block:
-                        break
-                    data.extend(block)
-                    if len(data) > limit:
-                        raise ReviewMaterialError("Git output exceeds the review material byte limit")
-                    if time.monotonic() >= deadline:
-                        raise ReviewMaterialError("timed out preparing review material")
-                else:
-                    raise ReviewMaterialError("timed out preparing review material")
-            return bytes(data) if proc.wait(timeout=max(0, deadline - time.monotonic())) in codes else None
+            assert proc.stdout is not None
+            data = _read_stdout(proc.stdout.fileno(), deadline, limit)
+            return data if proc.wait(timeout=max(0, deadline - time.monotonic())) in codes else None
         finally:
             if proc.poll() is None:
                 proc.kill()
 
+
+def _read_stdout(fd: int, deadline: float, limit: int) -> bytes:
+    data = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_READ)
+        while selector.select(max(0, deadline - time.monotonic())):
+            block = os.read(fd, min(65536, limit - len(data) + 1))
+            if not block:
+                return bytes(data)
+            data.extend(block)
+            if len(data) > limit:
+                raise ReviewMaterialError("Git output exceeds the review material byte limit")
+            if time.monotonic() >= deadline:
+                break
+    raise ReviewMaterialError("timed out preparing review material")
 
 def _publish(common: Path, digest: str, patch: bytes) -> Path:
     if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")):
@@ -217,31 +236,14 @@ def _publish(common: Path, digest: str, patch: bytes) -> Path:
     common_fd = os.open(common, directory_flags)
     try:
         _private_directory(common_fd)
-        try:
-            os.mkdir(_ARTIFACT_DIR, 0o700, dir_fd=common_fd)
-        except FileExistsError:
-            pass
-        fd = os.open(_ARTIFACT_DIR, directory_flags, dir_fd=common_fd)
+        fd = _open_artifact_directory(common_fd, directory_flags)
         try:
             _private_directory(fd)
             name = f"{digest}.patch"
             try:
                 _verify_artifact(fd, name, patch)
             except FileNotFoundError:
-                staged = f".tmp-{uuid.uuid4().hex}"
-                with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                                       0o600, dir_fd=fd), "wb") as handle:
-                    try:
-                        handle.write(patch)
-                        handle.flush()
-                        os.fchmod(handle.fileno(), 0o400)
-                        os.fsync(handle.fileno())
-                        try:
-                            os.link(staged, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
-                        except FileExistsError:
-                            pass
-                    finally:
-                        os.unlink(staged, dir_fd=fd)
+                _create_artifact(fd, name, patch)
                 _verify_artifact(fd, name, patch)
             path = common / _ARTIFACT_DIR / name
             if not os.path.samestat(path.parent.lstat(), os.fstat(fd)):
@@ -252,6 +254,36 @@ def _publish(common: Path, digest: str, patch: bytes) -> Path:
     finally:
         os.close(common_fd)
 
+
+def _open_artifact_directory(common_fd: int, flags: int) -> int:
+    try:
+        os.mkdir(_ARTIFACT_DIR, 0o700, dir_fd=common_fd)
+    except FileExistsError as exc:
+        existing = os.stat(_ARTIFACT_DIR, dir_fd=common_fd, follow_symlinks=False)
+        if not stat.S_ISDIR(existing.st_mode):
+            raise ReviewMaterialError("review material storage is not a directory") from exc
+    return os.open(_ARTIFACT_DIR, flags, dir_fd=common_fd)
+
+
+def _create_artifact(fd: int, name: str, patch: bytes) -> None:
+    staged = f".tmp-{uuid.uuid4().hex}"
+    part = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(part, "wb") as handle:
+            handle.write(patch)
+            handle.flush()
+            os.fchmod(handle.fileno(), 0o400)
+            os.fsync(handle.fileno())
+            try:
+                os.link(staged, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            except FileExistsError as exc:
+                # Another publisher may have won the race. Never replace its file; after
+                # cleanup the caller validates its inode, permissions and exact contents.
+                existing = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISREG(existing.st_mode):
+                    raise ReviewMaterialError("colliding artifact is not a regular file") from exc
+    finally:
+        os.unlink(staged, dir_fd=fd)
 
 def _private_directory(fd: int) -> None:
     info = os.fstat(fd)

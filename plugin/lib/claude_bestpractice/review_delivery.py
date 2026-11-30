@@ -16,52 +16,94 @@ TTL = 30 * 60
 
 
 def answer(ctx, action: str, req: dict) -> dict:
-    child = req.get("session_id")
-    parent = req.get("parent_session_id")
-    if not (host.dsh() and isinstance(child, str) and 0 < len(child) <= 256
-            and child == os.environ.get("DSH_SESSION_ID") and isinstance(parent, str)
-            and 0 < len(parent) <= 256 and parent != child and ctx.branch
-            and Path.cwd().resolve() == Path(req["cwd"]).resolve() == ctx.worktree_root.resolve()):
-        return {}
-    challenges = store.tier_b(ctx, "dsh-review-pending.json")
     try:
+        identity = _bound_identity(ctx, req)
+        if identity is None:
+            return {}
+        challenges = store.tier_b(ctx, "dsh-review-pending.json")
         if action == "review-prepare":
-            material = review_material.prepare(ctx.worktree_root, max_bytes=MAX_BYTES).as_dict()
-            if not 0 < material["bytes"] <= MAX_BYTES:
-                return {}
-            token = secrets.token_hex(32)
-            key = hashlib.sha256(token.encode("ascii")).hexdigest()
-            with store.guarded_json(challenges, default={}) as box:
-                now = time.time()
-                live = {k: v for k, v in box[0].items() if v["expires"] > now}
-                if len(live) >= 256:
-                    return {}
-                live[key] = {"expires": now + TTL, "child": child, "parent": parent,
-                             "cwd": str(ctx.worktree_root),
-                             "material": {k: material[k] for k in FIELDS}}
-                box[0] = live
-            return {**material, "delivery_token": token}
-        token = req.get("delivery_token")
-        message = req.get("message_id")
-        if (action != "review-delivered" or not isinstance(token, str)
-                or not re.fullmatch(r"[a-f0-9]{64}", token)
-                or not isinstance(message, str) or not 0 < len(message) <= 256):
-            return {}
-        key = hashlib.sha256(token.encode("ascii")).hexdigest()
-        with store.guarded_json(challenges, default={}) as box:
-            ticket = box[0].get(key)
-            if not (ticket and ticket["expires"] > time.time() and ticket["child"] == child
-                    and ticket["parent"] == parent and ticket["cwd"] == str(ctx.worktree_root)):
-                return {}
-            # Consume before granting: a crash can cost a review, never grant one twice.
-            del box[0][key]
-        expected = ticket["material"]
-        if not all(type(req.get(k)) is type(v) and req[k] == v for k, v in expected.items()):
-            return {}
-        current = review_material.prepare(ctx.worktree_root, max_bytes=MAX_BYTES).as_dict()
-        if any(current[k] != expected[k] for k in FIELDS):
-            return {}
-        ok = mergecheck._keep_review(ctx, expected["patch_id"])
-        return {"recorded": True} if ok else {}
+            return _issue(ctx, challenges, identity)
+        if action == "review-delivered":
+            return _record(ctx, challenges, identity, req)
     except (OSError, ValueError, KeyError, TypeError, store.LockTimeout, review_material.ReviewMaterialError):
         return {}
+    return {}
+
+
+def _short_string(value) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= 256
+
+
+def _matches_checkout(root: Path, cwd) -> bool:
+    if not isinstance(cwd, str) or not cwd:
+        return False
+    try:
+        return Path.cwd().resolve() == Path(cwd).resolve() == root.resolve()
+    except RuntimeError:  # Older pathlib raises this for symlink loops.
+        return False
+
+
+def _bound_identity(ctx, req: dict) -> dict | None:
+    child, parent = req.get("session_id"), req.get("parent_session_id")
+    if not host.dsh() or not _short_string(child) or child != os.environ.get("DSH_SESSION_ID"):
+        return None
+    if not _short_string(parent) or parent == child or not ctx.branch:
+        return None
+    if not _matches_checkout(ctx.worktree_root, req.get("cwd")):
+        return None
+    return {"child": child, "parent": parent, "cwd": str(ctx.worktree_root)}
+
+
+def _token_key(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def _issue(ctx, challenges: Path, identity: dict) -> dict:
+    material = review_material.prepare(ctx.worktree_root, max_bytes=MAX_BYTES).as_dict()
+    if not 0 < material["bytes"] <= MAX_BYTES:
+        return {}
+    token = secrets.token_hex(32)
+    with store.guarded_json(challenges, default={}) as box:
+        now = time.time()
+        live = {key: entry for key, entry in box[0].items() if entry["expires"] > now}
+        if len(live) >= 256:
+            return {}
+        live[_token_key(token)] = {**identity, "expires": now + TTL,
+                                   "material": {k: material[k] for k in FIELDS}}
+        box[0] = live
+    return {**material, "delivery_token": token}
+
+
+def _consume(challenges: Path, identity: dict, token: str) -> dict | None:
+    key = _token_key(token)
+    with store.guarded_json(challenges, default={}) as box:
+        ticket = box[0].get(key)
+        if not (ticket and ticket["expires"] > time.time()):
+            return None
+        if any(ticket[k] != expected for k, expected in identity.items()):
+            return None
+        # Consume before checking the snapshot: a crash can cost a review,
+        # and presenting mismatched material must not permit a retry.
+        del box[0][key]
+    return ticket["material"]
+
+
+def _same_material(req: dict, expected: dict) -> bool:
+    return all(type(req.get(k)) is type(v) and req[k] == v for k, v in expected.items())
+
+
+def _record(ctx, challenges: Path, identity: dict, req: dict) -> dict:
+    token = req.get("delivery_token")
+    if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{64}", token):
+        return {}
+    if not _short_string(req.get("message_id")):
+        return {}
+    expected = _consume(challenges, identity, token)
+    if expected is None:
+        return {}
+    if not _same_material(req, expected):
+        return {}
+    current = review_material.prepare(ctx.worktree_root, max_bytes=MAX_BYTES).as_dict()
+    if any(current[k] != expected[k] for k in FIELDS):
+        return {}
+    return {"recorded": True} if mergecheck._keep_review(ctx, expected["patch_id"]) else {}
