@@ -166,12 +166,34 @@ class TestReviewMaterial(unittest.TestCase):
                 review_material.prepare(self.repo)
         self.assertFalse(self.artifacts.exists())
 
+    def test_host_byte_limit_is_exact_and_does_not_publish_on_refusal(self):
+        expected = self.git("diff", "--binary", "--full-index", "--no-renames", self.start, self.head)
+        with self.assertRaisesRegex(review_material.ReviewMaterialError, "byte limit"):
+            review_material.prepare(self.repo, max_bytes=len(expected) - 1)
+        self.assertFalse(self.artifacts.exists())
+
+        result = review_material.prepare(self.repo, max_bytes=len(expected))
+        self.assertEqual(result.bytes, len(expected))
+        self.assertEqual(Path(result.path).read_bytes(), expected)
+
+    def test_host_cannot_disable_or_raise_the_module_byte_limit(self):
+        for invalid in (0, -1, review_material._MAX_BYTES + 1, True, 1.5):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(review_material.ReviewMaterialError, "max_bytes"):
+                    review_material.prepare(self.repo, max_bytes=invalid)
+        self.assertFalse(self.artifacts.exists())
+
     def test_linked_worktree_cli_uses_common_dir_and_serializes_metadata(self):
         linked = self.repo.parent / "linked checkout"
         self.git("worktree", "add", "-b", "linked", str(linked), self.head)
         env = {**self.env, "PYTHONPATH": str(Path(review_material.__file__).resolve().parents[1])}
         cli = [sys.executable, "-m", "claude_bestpractice.review_material", str(linked)]
-        result = subprocess.run(cli, env=env, capture_output=True, check=True)
+        oversized = subprocess.run([*cli, "--max-bytes", "1"], env=env, capture_output=True)
+        self.assertEqual(oversized.returncode, 1)
+        self.assertEqual(oversized.stdout, b"")
+        self.assertIn(b"byte limit", oversized.stderr)
+        self.assertFalse(self.artifacts.exists())
+        result = subprocess.run([*cli, "--max-bytes", "1048576"], env=env, capture_output=True, check=True)
         self.assertEqual(json.loads(result.stdout), review_material.prepare(linked).as_dict())
         self.assertEqual(Path(json.loads(result.stdout)["path"]).parent, self.artifacts)
         self.git("-C", str(linked), "switch", "--detach", self.head)

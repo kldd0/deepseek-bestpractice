@@ -51,12 +51,17 @@ class ReviewMaterial:
         return asdict(self)
 
 
-def prepare(cwd: Path | str) -> ReviewMaterial:
+def prepare(cwd: Path | str, *, max_bytes: int | None = None) -> ReviewMaterial:
     """Use only host-resolved checkout identity; never take a model's refs, hash or path.
 
     The host must supply its trusted cwd and enforce read-only tools and read access to the
     returned absolute path. Mode 0400 is not OS isolation from arbitrary same-UID commands.
+    Hosts with stricter transport limits can lower max_bytes; an oversized diff is not published.
     """
+    if max_bytes is None:
+        max_bytes = _MAX_BYTES
+    if type(max_bytes) is not int or not 1 <= max_bytes <= _MAX_BYTES:
+        raise ReviewMaterialError(f"max_bytes must be an integer from 1 to {_MAX_BYTES}")
     try:
         if _GIT_REDIRECTS.intersection(os.environ):
             raise ReviewMaterialError("Git environment overrides prevent a trusted snapshot")
@@ -88,7 +93,7 @@ def prepare(cwd: Path | str) -> ReviewMaterial:
 
         patch_id = _patch_id(git, base, head)
         merge_base = parents[0].decode("ascii")
-        patch = _canonical_diff(ctx, merge_base, head, deadline)
+        patch = _canonical_diff(ctx, merge_base, head, deadline, max_bytes)
         if not patch:
             raise ReviewMaterialError("review diff is empty")
         digest = hashlib.sha256(patch).hexdigest()
@@ -146,7 +151,8 @@ def _patch_id(git, base: str, head: str) -> str:
     return fields[0].decode("ascii")
 
 
-def _canonical_diff(ctx: gitctx.GitContext, merge_base: str, head: str, deadline: float) -> bytes:
+def _canonical_diff(ctx: gitctx.GitContext, merge_base: str, head: str, deadline: float,
+                    max_bytes: int) -> bytes:
     # Use only the object store, not the mutable worktree/index, its attributes, or config
     # that can elide changes (e.g. diff.ignoreSubmodules). With a unique merge base, this
     # two-commit diff is exactly the tree comparison of base...head.
@@ -162,14 +168,16 @@ def _canonical_diff(ctx: gitctx.GitContext, merge_base: str, head: str, deadline
         patch = _git(root, ("diff", "--patch", "--binary", "--full-index", "--no-color",
                            "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative",
                            "--ignore-submodules=none", "--submodule=short", "-U3",
-                           merge_base, head, "--"), deadline, env=env)
+                           merge_base, head, "--"), deadline, env=env, max_bytes=max_bytes)
         if patch is None:
             raise ReviewMaterialError("cannot render the complete review diff")
         return patch
 
 
 def _git(cwd: Path, args: tuple[str, ...], deadline: float, *, env: dict[str, str] | None = None,
-         codes: tuple[int, ...] = (0,), given: bytes | None = None) -> bytes | None:
+         codes: tuple[int, ...] = (0,), given: bytes | None = None,
+         max_bytes: int | None = None) -> bytes | None:
+    limit = _MAX_BYTES if max_bytes is None else max_bytes
     argv = ["git", "--no-pager", "-c", "protocol.allow=never", *args]
     resolved_env = {**(os.environ if env is None else env), "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0",
                     "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1",
@@ -186,11 +194,11 @@ def _git(cwd: Path, args: tuple[str, ...], deadline: float, *, env: dict[str, st
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdout, selectors.EVENT_READ)
                 while selector.select(max(0, deadline - time.monotonic())):
-                    block = os.read(proc.stdout.fileno(), 65536)
+                    block = os.read(proc.stdout.fileno(), min(65536, limit - len(data) + 1))
                     if not block:
                         break
                     data.extend(block)
-                    if len(data) > _MAX_BYTES:
+                    if len(data) > limit:
                         raise ReviewMaterialError("Git output exceeds the review material byte limit")
                     if time.monotonic() >= deadline:
                         raise ReviewMaterialError("timed out preparing review material")
@@ -265,9 +273,10 @@ def _verify_artifact(directory: int, name: str, patch: bytes) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cwd", type=Path, help="checkout directory supplied by the host")
+    parser.add_argument("--max-bytes", type=int, help="lower the maximum published diff size")
     args = parser.parse_args()
     try:
-        print(json.dumps(prepare(args.cwd).as_dict()))
+        print(json.dumps(prepare(args.cwd, max_bytes=args.max_bytes).as_dict()))
     except ReviewMaterialError as exc:
         print(f"review material refused: {exc}", file=sys.stderr)
         return 1
