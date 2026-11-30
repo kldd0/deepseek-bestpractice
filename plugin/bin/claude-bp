@@ -918,7 +918,13 @@ def main() -> int:
     switch.add_argument("key", help="a config key, e.g. scope_drift_block")
     switch.add_argument("value", help="on/off, a number, or a string")
 
-    args = parser.parse_args()
+    # Older argparse versions stop consuming positional paths after an intervening flag.
+    # Only the leaf parser supports intermixed arguments; the parent has subcommands.
+    if sys.argv[1:2] == ["freeze"]:
+        args = frozen.parse_intermixed_args(sys.argv[2:])
+        args.command = "freeze"
+    else:
+        args = parser.parse_args()
     if host.dsh() and (args.command in ("adopt", "settings", "statusline", "policy", "sweep")
                        or (args.command == "rules" and args.probe)):
         print(f"claude-bp {args.command}: this Claude Code integration is not used in DSH.",
