@@ -2,6 +2,16 @@
 
 PY := python3
 
+# The Desktop Stop runner has no interactive shell activation. Use the worktree's
+# project interpreter for the test process and its child gates, but leave the CI
+# matrix and an explicitly activated environment alone.
+ifeq ($(strip $(CI)$(VIRTUAL_ENV)),)
+ifneq ($(shell test -f .venv/pyvenv.cfg && test -x .venv/bin/python3 && echo yes),)
+test test-fast needs-pytest: export PATH := $(CURDIR)/.venv/bin:$(PATH)
+test test-fast needs-pytest: export VIRTUAL_ENV := $(CURDIR)/.venv
+endif
+endif
+
 help:
 	@echo "make check   - everything CI runs: lint, tests, doctor, budget"
 	@echo "make test    - unit and end-to-end tests, one process (this is the gate)"
