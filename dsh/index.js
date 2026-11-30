@@ -13,8 +13,8 @@ export const inject = ['agents', 'tools', 'workingDirectory', 'subprocess', 'san
 export function apply(ctx) {
   const bridge = createBridge(ctx, createTranscriptStore(ctx))
   ctx.effect(() => () => bridge.dispose())
-  installTools(ctx, bridge)
-  installLifecycle(ctx, bridge)
+  const pendingPauseWrites = installTools(ctx, bridge)
+  installLifecycle(ctx, bridge, pendingPauseWrites)
   installResources(ctx, bridge)
   ctx.inject(['connection'], scoped => installBoard(scoped, bridge))
 }

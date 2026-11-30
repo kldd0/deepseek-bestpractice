@@ -1,4 +1,4 @@
-import { SOURCE, diagnostic, message, textOf } from './lifecycle-support.js'
+import { SOURCE, diagnostic, message, textOf, untilAbort } from './lifecycle-support.js'
 
 // Match Claude's continuation ceiling independently of Python's policy escalation.
 // The round rides in the durable message: a cold resume does not reset it.
@@ -9,7 +9,7 @@ function accepted(result) {
   try { return JSON.parse(result.stdout)?.continue === true }
   catch { return false }
 }
-export function stopLifecycle(ctx, state) {
+export function stopLifecycle(ctx, state, pendingPauseWrites) {
   const { agent, call } = state
   let turn, answer, pending, gate, round = 0
   function cancel() {
@@ -40,9 +40,7 @@ export function stopLifecycle(ctx, state) {
           break
         case 'turn/end':
           if (turn === data.turn && answer && data.reason.kind === 'completed') {
-            pending = { last_assistant_message: textOf(answer, 32_000), stop_hook_active: round > 0,
-              background_tasks: [...state.children.values()].map(info => ({ type: 'subagent', status: 'running',
-                description: info.label || info.id, ...(info.local ? { id: info.id } : {}) })) }
+            pending = { last_assistant_message: textOf(answer, 32_000), stop_hook_active: round > 0 }
           }
           answer = undefined
           break
@@ -61,7 +59,15 @@ export function stopLifecycle(ctx, state) {
       try {
         task = agent.runMaintenance(async signal => {
           const live = AbortSignal.any([signal, mine.signal, state.life.signal])
-          const result = await call(SCRIPT, { hook_event_name: 'Stop', ...extra }, { timeout: 3_600_000, signal: live })
+          const writes = pendingPauseWrites?.(agent)
+          if (writes) await untilAbort(writes, live)
+          if (live.aborted || mine !== gate) return
+          // A continuable activation remains resident after its current turn stops.
+          const background_tasks = [...state.children.values()]
+            .filter(info => !info.local || ctx.agents.get(info.id)?.status !== 'idle')
+            .map(info => ({ type: 'subagent', status: 'running', description: info.label || info.id,
+              ...(info.local ? { id: info.id } : {}) }))
+          const result = await call(SCRIPT, { hook_event_name: 'Stop', ...extra, background_tasks }, { timeout: 3_600_000, signal: live })
           if (live.aborted || mine !== gate) return
           let reason
           if (result?.code === 2 && result.stderr?.trim()) reason = result.stderr.trim().slice(0, 10_000)

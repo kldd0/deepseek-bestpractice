@@ -42,7 +42,7 @@ function preDecision(result) {
 /** Install only effect-owned Host registrations. All process work goes through the session-bound bridge. */
 export function installTools(ctx, bridge) {
   const checked = new WeakSet(), payloads = new WeakMap(), parallelAt = new WeakMap(), exaAt = new WeakMap()
-  const interruptTargets = new WeakMap()
+  const interruptTargets = new WeakMap(), pauseWrites = new WeakMap()
   const lifetime = new AbortController()
   ctx.on('dispose', () => lifetime.abort())
   const signalOf = exec => AbortSignal.any([exec.signal, lifetime.signal])
@@ -197,7 +197,14 @@ export function installTools(ctx, bridge) {
       if (result.isError) return
       if (exec.name === 'interrupt_agent') {
         const target = interruptTargets.get(exec)
-        if (target && result.value?.accepted === true) await post(exec, { task_id: target.task_id }, target)
+        if (!target || result.value?.accepted !== true) return
+        let writes = pauseWrites.get(exec.agent)
+        if (!writes) pauseWrites.set(exec.agent, writes = new Set())
+        // Register before yielding: DSH does not await tools/result observers.
+        const write = post(exec, { task_id: target.task_id }, target)
+        writes.add(write)
+        try { await write }
+        finally { writes.delete(write) }
         return
       }
       if (exec.name === 'skill' && typeof result.value?.name === 'string') {
@@ -229,4 +236,8 @@ export function installTools(ctx, bridge) {
       if (note && !lifetime.signal.aborted) exec.agent.inject(notice('Bestpractice post-tool check', note))
     } catch { /* DSH result observers are advisory; a recorded denial stays denied. */ }
   })
+  return agent => {
+    const writes = pauseWrites.get(agent)
+    if (writes?.size) return Promise.allSettled(writes)
+  }
 }

@@ -5,7 +5,7 @@ import { stopLifecycle } from './lifecycle-stop.js'
 // This adapter is the global Host listener. State belongs to exact live Session/Agent
 // instances, not reusable IDs. No subscriptions to frames, no log scan on tool calls,
 // no synthetic history replay on hot load. All registrations are owned by `ctx`.
-export function installLifecycle(ctx, bridge) {
+export function installLifecycle(ctx, bridge, pendingPauseWrites) {
   const sessions = new Map()
   function enqueue(state, work) {
     // Preserve capture/compaction order. Do not spawn an unbounded number of
@@ -25,7 +25,7 @@ export function installLifecycle(ctx, bridge) {
     const state = { agent, life, child, freshChild: child && source === 'startup',
       children: new Map(), lastSeq: agent.session.seq - 1,
       queued: 0, tail: Promise.resolve(), call: lifecycleCalls(ctx, bridge, agent, life.signal) }
-    if (!child) state.stop = stopLifecycle(ctx, state)
+    if (!child) state.stop = stopLifecycle(ctx, state, pendingPauseWrites)
     sessions.set(agent.session, state)
     return state
   }

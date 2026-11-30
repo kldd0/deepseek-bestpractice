@@ -11,7 +11,8 @@ async function check() {
   const req = require('node:module').createRequire(path.join(process.env.DSH_INSTALL_DIR, 'package.json'))
   const { Context } = req('@deepseek-ai/cordis')
   const { installTools } = require('./dsh/tools.js')
-  const hook = path.resolve('plugin/bin/pr-opened')
+  const { installLifecycle } = require('./dsh/lifecycle.js')
+  const bin = path.resolve('plugin/bin')
   const tmp = fs.realpathSync(require('node:os').tmpdir())
   const repo = fs.mkdtempSync(path.join(tmp, 'dsh-bp-pause-'))
   const ctx = new Context()
@@ -21,6 +22,15 @@ async function check() {
   const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1',
     CLAUDE_BESTPRACTICE_NO_SELF_UPDATE: '1', PYTHONDONTWRITEBYTECODE: '1', DSH_BESTPRACTICE: '1' }
   const options = { cwd: repo, env, encoding: 'utf8', timeout: 5000 }
+  const release = Promise.withResolvers(), finished = Promise.withResolvers()
+  const transcript = path.join(repo, 'transcript.jsonl')
+  const words = 'Pause all of this until tomorrow'
+  const run = (script, payload) => {
+    const proc = require('node:child_process').spawnSync(path.join(bin, script), [], { ...options,
+      env: { ...env, DSH_SESSION_ID: payload.session_id, DSH_BESTPRACTICE_BIN: bin }, input: JSON.stringify(payload) })
+    if (proc.error) throw proc.error
+    return { code: proc.status, stdout: proc.stdout, stderr: proc.stderr }
+  }
   let handle, childRun
   try {
     fs.mkdirSync(home)
@@ -34,15 +44,46 @@ async function check() {
       const mod = req(`@deepseek-ai/dsh-${name}`)
       await ctx.plugin(mod.default ?? mod, name === 'agent-loop' ? { agents: [] } : {})
     }
-    await ctx.plugin({ inject: ['tools', 'agents'], apply: c => installTools(c, {
-      async payload(agent, extra) { return { ...extra, cwd: repo, session_id: agent.session.id } },
-      async run(script, payload) {
-        calls.push({ script, payload })
-        return { code: 0, stdout: execFileSync(hook, [], { ...options, input: JSON.stringify(payload) }) }
-      },
-    }) })
+    await ctx.plugin({ inject: ['tools', 'agents'], apply(c) {
+      const bridge = {
+        async payload(agent, extra) { return { ...extra, cwd: repo, session_id: agent.id, transcript_path: transcript } },
+        async run(script, payload) {
+          if (script === 'pr-opened') {
+            calls.push({ script, payload })
+            await release.promise
+            return run(script, payload)
+          }
+          if (script === 'evidence-gate-after-the-turn') {
+            const result = run(script, payload)
+            finished.resolve(result)
+            return result
+          }
+          return { code: 0, stdout: '{"continue":true}' }
+        },
+      }
+      installLifecycle(c, bridge, installTools(c, bridge))
+    } })
     handle = await ctx.agents.create({ sessionId: randomUUID(), meta: { cwd: repo }, agentOptions: { provider: 'offline', model: 'fixture' } })
     const parent = handle.agent
+    fs.writeFileSync(transcript, JSON.stringify({ type: 'user', message: { role: 'user', content: words },
+      origin: { kind: 'human' }, promptSource: 'typed', uuid: randomUUID(), timestamp: new Date().toISOString() }) + '\n')
+    const started = run('session-start', { cwd: repo, session_id: parent.id, hook_event_name: 'SessionStart', source: 'startup' })
+    assert.equal(started.code, 0, started.stderr)
+    const python = (code, ...args) => execFileSync('python3', ['-c', code, parent.id, ...args], {
+      ...options, env: { ...env, PYTHONPATH: path.resolve('plugin/lib') },
+    }).trim()
+    const card = python(`
+import os, sys
+from claude_bestpractice import gitctx, hookio, plan
+ctx = gitctx.resolve(os.getcwd())
+chat = hookio.compose_session_id(sys.argv[1], os.getcwd())
+card = plan.add(ctx, 'Review manifests', paths=['manifest.json'], done_when='Reviewed')
+claimed, reason = plan.claim(ctx, card.id, chat, ctx.branch)
+assert claimed, reason
+paused, reason = plan.pause(ctx, card.id, sys.argv[2], chat)
+assert paused, reason
+print(card.id)
+`, words)
     const task = 'Compare the two release manifests'
     const name = 'reviewer'
     const childId = randomUUID()
@@ -75,11 +116,25 @@ async function check() {
     const { callId, result } = await interrupt(name)
     assert.equal(result.isError, false, JSON.stringify(result))
     assert.deepEqual(result.value, { accepted: true })
+    // The native result is already delivered, but Python has not stored the stop yet.
+    // Deliver the completed parent turn and idle edge without waiting for the write.
+    parent.session.append('turn/start', { turn: 1 })
+    parent.session.append('assistant/message', { turn: 1, step: 1, message: { id: randomUUID(), role: 'assistant',
+      content: [{ type: 'text', text: 'Paused.' }], source: { provider: 'offline', model: 'fixture' } } }, { surfaceOp: 'append' })
+    parent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    ctx.emit('agent/status', { agent: parent, status: 'idle' })
+    setImmediate(() => release.resolve())
+    const stop = await finished.promise
+    assert.equal(stop.code, 0, stop.stderr)
+    const body = python(`
+import os, sys
+from claude_bestpractice import gitctx, plan
+print(plan.find(gitctx.resolve(os.getcwd()), sys.argv[2]).body)
+`, card)
+    assert.ok(body.includes(`- \`${childId}\`: ${task}`), `Stop omitted the interrupted agent from card ${card}: ${body}`)
     await child.whenIdle()
-    // tools/result observers do not delay the native dispatch result.
-    await new Promise(resolve => setImmediate(resolve))
     assert.deepEqual(calls, [{ script: 'pr-opened', payload: {
-      cwd: repo, session_id: parent.id, hook_event_name: 'PostToolUse', tool_name: 'TaskStop',
+      cwd: repo, session_id: parent.id, transcript_path: transcript, hook_event_name: 'PostToolUse', tool_name: 'TaskStop',
       tool_use_id: callId, tool_input: { task_id: childId },
       tool_response: { task_id: childId, task_type: 'local_agent', command: task },
     } }])
@@ -102,7 +157,7 @@ async function check() {
   }
 }
 
-test('installed DSH interrupt records only a stopped resumable child in the Python pause roster', {
+test('installed DSH Stop waits for an accepted interrupt and writes the agent on the paused card', {
   skip: !process.env.DSH_INSTALL_DIR || !process.env.DSH_NODE_EXECUTABLE,
 }, () => {
   const result = spawnSync(process.env.DSH_NODE_EXECUTABLE, ['-e', `(${check})().then(() => console.log('pause verified'), e => { console.error(e); process.exitCode = 1 })`], {
