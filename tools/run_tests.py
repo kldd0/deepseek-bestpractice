@@ -271,7 +271,7 @@ def _report_results(pending, size, stopping):
             break
         status, output = future.result()
         ran = ran or status != EMPTY_SUITE
-        result = "EMPTY" if status == EMPTY_SUITE else "TIMEOUT" if status == 124 else "FAIL" if status else "OK"
+        result = {0: "OK", EMPTY_SUITE: "EMPTY", 124: "TIMEOUT"}.get(status, "FAIL")
         print(f"[{i}/{size}] {pending[future]}: {result}", flush=True)
         if status not in (0, EMPTY_SUITE):
             failed = True
