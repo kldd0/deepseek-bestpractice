@@ -43,6 +43,24 @@ function resolvePackedBundle(profile) {
   return { root, entry, bridge, transcript };
 }
 
+function packedProfileEntry(app, profile, installAnchor, bundle) {
+  const loaded = app.loadProfileDirectory('dsh-smoke', profile, installAnchor, { userLayer: false });
+  const [layer] = loaded.layers;
+  assert.ok(loaded.layers.length === 1 && layer.packageName === PACKAGE,
+    `DSH did not load the installed bundle layer: ${JSON.stringify(loaded.skippedBundles)}`);
+  assert.equal(fs.realpathSync(layer.packageDir), bundle.root, 'DSH loaded the bundle from outside the smoke installation');
+  for (const patch of layer.patchPaths) {
+    assert.ok(inside(bundle.root, fs.realpathSync(patch)), 'DSH bundle patch must be inside the smoke installation');
+  }
+  const rows = app.composeEntries([layer.patches], warning => { throw new Error(`DSH bundle patch: ${warning}`); });
+  const matches = rows.filter(row => row.id === 'deepseek-bestpractice' || row.name === PACKAGE);
+  const [entry] = matches;
+  assert.ok(matches.length === 1 && entry.id === 'deepseek-bestpractice' && entry.name === PACKAGE && !entry.group,
+    'DSH bundle patch must declare exactly one deepseek-bestpractice entry for the installed package');
+  assert.notEqual(entry.disabled, true, 'DSH bundle patch disables deepseek-bestpractice');
+  return { profile: loaded, entry };
+}
+
 function installTarball(tarball, options) {
   const { DSH_HOME, DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE } = options.env;
   const profile = profileDir(DSH_HOME);
@@ -72,7 +90,9 @@ function runSmoke({ kernelOnly = false } = {}) {
   if (!DSH_INSTALL_DIR || !DSH_NODE_EXECUTABLE) {
     throw new Error('Set DSH_INSTALL_DIR (the @deepseek-ai/dsh CLI package) and DSH_NODE_EXECUTABLE (its Node or Desktop Electron executable).');
   }
-  const tmp = fs.realpathSync(os.tmpdir());
+  // Bubblewrap overlays /tmp with a private tmpfs. Keep the installed core
+  // outside that overlay so it remains visible on the read-only host mount.
+  const tmp = fs.realpathSync(tarball !== undefined && process.platform === 'linux' ? '/var/tmp' : os.tmpdir());
   const fixture = fs.mkdtempSync(path.join(tmp, 'dsh-bp-smoke-'));
   try {
     const repo = path.join(fixture, 'repo');
@@ -106,7 +126,7 @@ function runSmoke({ kernelOnly = false } = {}) {
   }
 }
 
-module.exports = { runSmoke, profileDir, resolvePackedBundle };
+module.exports = { runSmoke, profileDir, resolvePackedBundle, packedProfileEntry };
 if (require.main === module) {
   const args = process.argv.slice(2);
   if (args.length > 1 || (args.length && args[0] !== '--kernel-only')) {

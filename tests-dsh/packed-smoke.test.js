@@ -25,7 +25,9 @@ function fixture(t) {
   }
   const manifest = path.join(profile, 'package.json')
   fs.writeFileSync(manifest, JSON.stringify({ dsh: { profile: { bundles: [name] } } }))
-  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name, exports: './dsh/index.js' }))
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name, exports: './dsh/index.js', dsh: { bundle: { patch: './shipped.patch.yml' } },
+  }))
   fs.mkdirSync(path.dirname(link), { recursive: true })
   fs.symlinkSync(root, link, 'junction')
   return { tmp, profile, manifest, root, link }
@@ -58,8 +60,42 @@ test('an inactive bundle or a link out of the profile does not count as an insta
   assert.throws(() => smoke.resolvePackedBundle(profile), /must be installed inside the smoke profile/)
 })
 
+const { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE } = process.env
+const launcher = fileURLToPath(new URL('../tools/dsh-smoke.cjs', import.meta.url))
+
+test('installed DSH composes the manifest-selected patch and rejects a wrong or disabled core entry', {
+  skip: (!DSH_INSTALL_DIR || !DSH_NODE_EXECUTABLE) && 'requires the installed DSH runtime',
+}, t => {
+  const { profile, root } = fixture(t)
+  const patch = path.join(root, 'shipped.patch.yml')
+  const run = () => spawnSync(DSH_NODE_EXECUTABLE, ['-e', `
+    const [anchor, profile, launcher] = process.argv.slice(1);
+    const cli = require('node:module').createRequire(anchor);
+    const smoke = require(launcher);
+    const result = smoke.packedProfileEntry(cli('@deepseek-ai/dsh-app-boot'), profile, anchor, smoke.resolvePackedBundle(profile));
+    console.log(result.entry.name);
+  `, path.join(DSH_INSTALL_DIR, 'package.json'), profile, launcher], {
+    encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+  })
+  const entry = { id: 'deepseek-bestpractice', name }
+  fs.writeFileSync(patch, JSON.stringify([{ insert: [entry] }]))
+  const valid = run()
+  assert.equal(valid.status, 0, valid.error?.message ?? valid.stderr)
+  assert.equal(valid.stdout.trim(), name)
+  for (const [broken, error] of [
+    [[], /must declare exactly one deepseek-bestpractice entry/],
+    [[{ insert: [entry] }, { target: 'missing-row', update: { disabled: true } }], /DSH bundle patch:/],
+    [[{ insert: [{ ...entry, name: '@local/wrong' }] }], /must declare exactly one deepseek-bestpractice entry/],
+    [[{ insert: [{ ...entry, disabled: true }] }], /bundle patch disables deepseek-bestpractice/],
+  ]) {
+    fs.writeFileSync(patch, JSON.stringify(broken))
+    const result = run()
+    assert.equal(result.status, 1, result.error?.message ?? result.stdout)
+    assert.match(result.stderr, error)
+  }
+})
+
 test('the smoke launcher rejects relative and empty tarball paths before starting DSH', () => {
-  const launcher = fileURLToPath(new URL('../tools/dsh-smoke.cjs', import.meta.url))
   for (const tarball of ['package.tgz', '']) {
     const result = spawnSync(process.execPath, [launcher], {
       encoding: 'utf8', env: { ...process.env, DSH_BP_PACKAGE_TGZ: tarball },

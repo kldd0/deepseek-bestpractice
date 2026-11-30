@@ -6,8 +6,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { randomUUID } = require('node:crypto');
-const { profileDir, resolvePackedBundle } = require('./dsh-smoke.cjs');
-const cli = createRequire(path.join(process.env.DSH_INSTALL_DIR, 'package.json'));
+const { pathToFileURL } = require('node:url');
+const { profileDir, resolvePackedBundle, packedProfileEntry } = require('./dsh-smoke.cjs');
+const installAnchor = path.join(process.env.DSH_INSTALL_DIR, 'package.json');
+const cli = createRequire(installAnchor);
 const dsh = name => cli('@deepseek-ai/' + name);
 const repo = process.cwd();
 const configPath = path.join(repo, '.claude/claude-bestpractice/config.json');
@@ -26,6 +28,30 @@ async function mountKernel(root) {
     const mod = dsh('dsh-' + name);
     await root.plugin(mod.default ?? mod, configs[name] ?? {});
   }
+}
+
+async function bootPacked(dir, files) {
+  const app = dsh('dsh-app-boot');
+  const { profile, entry } = packedProfileEntry(app, dir, installAnchor, files);
+  const resolution = await app.createRuntimeResolution({ profile, installAnchor });
+  const config = path.join(dir, 'cordis.yml');
+  fs.writeFileSync(config, '[]\n');
+  // Exercise the real loader on the shipped core row, not the optional MCP
+  // connections or the rest of the Desktop profile.
+  return app.boot('dsh-smoke', config, [{ insert: [entry] }], async root => {
+    await root.plugin(app.PluginPackages, { resolution });
+    await mountKernel(root);
+  });
+}
+
+async function loadedBundle(root, files) {
+  const entry = [...root.loader.entries()].find(row => row.options.id === 'deepseek-bestpractice');
+  assert.ok(entry && !entry.disabled && entry.fiber && entry.fiber.state === root.fiber.state,
+    'DSH loader did not activate the shipped deepseek-bestpractice entry');
+  const installed = await import(pathToFileURL(files.entry).href);
+  assert.equal(typeof installed.apply, 'function', 'installed JS entry must export the plugin');
+  assert.equal(entry.moduleNamespace?.apply, installed.apply, 'DSH loader must import the installed JS entry');
+  return { dispose: () => entry.update({ disabled: true }) };
 }
 
 async function dispatch(root, agent, name, args) {
@@ -131,18 +157,18 @@ async function main() {
   const manifest = cli('./package.json');
   assert.equal(manifest.name, '@deepseek-ai/dsh');
   const kernelOnly = process.argv.includes('--kernel-only');
-  const packed = process.env.SMOKE_PACKED === '1'
-    ? resolvePackedBundle(profileDir(process.env.DSH_HOME)) : undefined;
+  const dir = profileDir(process.env.DSH_HOME);
+  const packed = process.env.SMOKE_PACKED === '1' ? resolvePackedBundle(dir) : undefined;
   const files = packed ?? {
     entry: path.join(__dirname, '../dsh/index.js'),
     transcript: path.join(__dirname, '../dsh/transcript.js'),
     bridge: path.join(__dirname, '../dsh/bridge.js'),
   };
-  const root = new (dsh('cordis').Context)();
+  writeConfig(true);
+  const root = packed ? await bootPacked(dir, files) : new (dsh('cordis').Context)();
   try {
-    await mountKernel(root);
-    writeConfig(true);
-    const bundle = kernelOnly ? undefined : await root.plugin(require(files.entry));
+    if (!packed) await mountKernel(root);
+    const bundle = kernelOnly ? undefined : packed ? await loadedBundle(root, files) : await root.plugin(require(files.entry));
     const handle = await root.agents.create({ sessionId: randomUUID(), meta: { cwd: repo } });
     try {
       if (kernelOnly) {
