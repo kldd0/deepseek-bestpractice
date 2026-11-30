@@ -69,7 +69,7 @@ function help(root) {
   ].join('\n');
 }
 
-export function registerCommands(ctx, bridge) {
+export function registerCommands(ctx, bridge, review) {
   const { root } = bridge;
   ctx.commands.register({ name: 'bp-doctor', description: 'Check the DSH bridge and selected model route without contacting the provider.',
     async handler({ agent, rawInput, signal }) {
@@ -96,11 +96,16 @@ export function registerCommands(ctx, bridge) {
   ctx.commands.register({ name: 'bp-help', description: 'List Bestpractice commands, roles, packs, MCP and CLI.', handler: () => ({ kind: 'success', text: help(root) }) });
   for (const doc of markdown(root, 'commands')) {
     ctx.commands.register({ name: `bp-${doc.name}`, description: doc.fields.description,
-      ...(doc.fields['argument-hint'] && { input: { hint: doc.fields['argument-hint'] } }),
+      ...(doc.fields['argument-hint'] && { input: { hint: doc.fields['argument-hint'] + (doc.name === 'review' ? ' | --pr' : '') } }),
       handler({ agent, rawInput, signal }) {
         signal.throwIfAborted();
         let task;
-        try { task = commandTask(doc, rawInput, root); } catch (err) { return { kind: 'error', text: err.message }; }
+        if (doc.name === 'review' && rawInput.trim() === '--pr') {
+          const childTask = review?.authorize(agent, signal);
+          if (!childTask) return { kind: 'error', text: 'Canonical PR review is unavailable in this session.' };
+          task = 'Start one fresh bestpractice_agent with agent_preset="bp-independent-reviewer" in this same checkout and model route. Pass precisely this task, not any path or copied diff:\n\n' + childTask + '\n\nReport the independent findings. If the review material is unavailable, report that instead.';
+        }
+        try { task ??= commandTask(doc, rawInput, root); } catch (err) { return { kind: 'error', text: err.message }; }
         agent.followup({ id: randomUUID(), role: 'user', source: { kind: 'bestpractice-command', form: 'instructions' }, content: [{ type: 'text', text: task }] });
         return { kind: 'success', text: `Queued /bp-${doc.name} in this session.` };
       } });

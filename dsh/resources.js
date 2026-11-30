@@ -6,14 +6,14 @@ import { registerCommands } from './resources-commands.js';
 export { skillDirs, mcpUrl, roleIds } from './resources-catalog.js';
 
 /** Host registries are optional in headless compositions. No network, subprocesses or profile writes at mount. */
-export function installResources(ctx, bridge) {
+export function installResources(ctx, bridge, review) {
   if (!isAbsolute(bridge.root)) throw new Error('Bestpractice resource root must be absolute.');
   ctx.inject(['shellEnv'], child => {
     child.shellEnv.register({ name: 'bestpractice-cli', variables: {
       DSH_BESTPRACTICE_BIN: { description: 'Directory of the packaged Bestpractice CLI scripts.' },
     }, resolve: () => ({ DSH_BESTPRACTICE_BIN: join(bridge.root, 'bin') }) });
   });
-  ctx.inject(['commands'], child => { registerCommands(child, bridge); });
+  ctx.inject(['commands'], child => { registerCommands(child, bridge, review); });
   ctx.inject(['systemPrompt', 'tools', 'shellEnv'], child => {
     const roster = markdown(bridge.root, 'agents').map(a => `bp-${a.name}: ${a.fields.description}`).join('\n');
     child.systemPrompt.section({ name: 'bestpractice:access', order: child.systemPrompt.getSectionOrder('TOOL_SUBAGENT'),

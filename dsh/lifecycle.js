@@ -5,7 +5,7 @@ import { stopLifecycle } from './lifecycle-stop.js'
 // This adapter is the global Host listener. State belongs to exact live Session/Agent
 // instances, not reusable IDs. No subscriptions to frames, no log scan on tool calls,
 // no synthetic history replay on hot load. All registrations are owned by `ctx`.
-export function installLifecycle(ctx, bridge, pendingPauseWrites) {
+export function installLifecycle(ctx, bridge, pendingPauseWrites, review) {
   const sessions = new Map()
   function enqueue(state, work) {
     // Preserve capture/compaction order. Do not spawn an unbounded number of
@@ -74,6 +74,7 @@ export function installLifecycle(ctx, bridge, pendingPauseWrites) {
     if (!state || !Number.isSafeInteger(event.seq) || event.seq <= state.lastSeq || event.seq < session.inheritedEventCount) return
     state.lastSeq = event.seq
     state.stop?.event(event)
+    review?.event(state, event)
     const data = event.data
     if (event.type === 'agent/inbox/spliced' && !state.child) {
       // DSH queue edits retain the ORIGINAL source and id. The local source
@@ -132,15 +133,16 @@ export function installLifecycle(ctx, bridge, pendingPauseWrites) {
       }
     }
   })
-  ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
+  ctx.on('agent/pre-step', async ({ agent, messages, signal, turn, step, modelSelection }, next) => {
     const state = sessions.get(agent.session)
     if (!state) return next()
     // A submitted prompt reaches Python before the first tool call. The
     // waterfall's own error/rejection is never caught and `next` runs once.
     if (state.queued) await untilAbort(state.tail, AbortSignal.any([signal, state.life.signal]))
     const decision = await next()
-    if (!state.freshChild || decision.kind !== 'enter' || signal.aborted || state.life.signal.aborted) return decision
+    if (!state.freshChild) return decision
     state.freshChild = false
+    if (decision.kind !== 'enter' || signal.aborted || state.life.signal.aborted) return decision
     // In-process startActivation's initial task is `{kind:'user'}` WITHOUT
     // owner RPC attribution. It is a task-ranking input only, never a grant.
     const task = messages.find(msg => msg.role === 'user' && msg.source?.kind === 'user' && !msg.source.rpcId)
@@ -150,8 +152,9 @@ export function installLifecycle(ctx, bridge, pendingPauseWrites) {
     const extra = { hook_event_name: 'SubagentStart', agent_type: fork ? 'fork' : role,
       parent_session_id: agent.session.header.parentSession, ...(!fork && task && { prompt: textOf(task, 6_000) }) }
     const brief = hookContext(await state.call('subagent-brief', extra, { signal, timeout: 15_000 }), 'SubagentStart')
-    return brief && !signal.aborted && !state.life.signal.aborted
-      ? { ...decision, messages: [...decision.messages, message(brief, 'SubagentStart')] } : decision
+    const material = await review?.prepare(state, task, { signal, turn, step, modelSelection })
+    if (signal.aborted || state.life.signal.aborted || (!brief && !material)) return decision
+    return { ...decision, messages: [...decision.messages, ...(brief ? [message(brief, 'SubagentStart')] : []), ...(material ? [material] : [])] }
   })
   ctx.effect(() => async () => {
     const states = [...sessions.values()]

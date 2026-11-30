@@ -84,6 +84,22 @@ test('slash commands queue commands only after explicit human invocation, under 
   assert.equal(sent.length,4);
 });
 
+test('only explicit --pr obtains a canonical review grant', () => {
+  const commands = new Map(), sent = [], grants = [];
+  const agent = {followup:m => sent.push(m)};
+  registerCommands({commands:{register:d => commands.set(d.name,d)}}, {root}, {
+    authorize: (a, s) => { grants.push([a,s]); return 'exact one-use task'; },
+  });
+  const invoke = rawInput => commands.get('bp-review').handler({agent,rawInput,signal});
+  assert.equal(invoke('HEAD').kind,'success');
+  assert.equal(invoke('--pr HEAD').kind,'error');
+  assert.deepEqual(grants,[]);
+  assert.equal(invoke('--pr').kind,'success');
+  assert.deepEqual(grants,[[agent,signal]]);
+  assert.match(sent[1].content[0].text,/exact one-use task/);
+  assert.doesNotMatch(sent[1].content[0].text,/git --no-pager diff|delivery_token/);
+});
+
 test('quoted argv survive shell metacharacters literally; no Markdown macro evaluator', () => {
   assert.deepEqual(words(' add "" "don\'t $(exit 42);"'), ['add', '', "don't $(exit 42);"]);
   assert.throws(() => words('add "incomplete'));
