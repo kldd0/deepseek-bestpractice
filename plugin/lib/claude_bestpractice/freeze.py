@@ -34,7 +34,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import config, plan, stage, store, witness
+from . import config, host, plan, stage, store, witness
 from .gitctx import GitContext, changed_files, quiet_env, trunk_ref
 
 DIRNAME = "freezes"
@@ -467,7 +467,7 @@ def _standing(record: dict[str, Any]) -> str:
 
 def _chat() -> str:
     """The harness id of the chat this command runs in, or "" outside one."""
-    return os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    return host.chat_id()
 
 
 def _word_for(ctx: GitContext, record: dict[str, Any]) -> str:

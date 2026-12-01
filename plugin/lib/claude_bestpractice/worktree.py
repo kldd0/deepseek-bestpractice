@@ -32,7 +32,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import store
+from . import host, store
 from .gitctx import TRUNK_REFS, GitContext, quiet_env
 
 PORT_BASE = 41000
@@ -419,6 +419,8 @@ def trust(path: str) -> bool:
     trees ran with their hooks switched off. Only this one key is changed; everything else
     is written back exactly as it was read under the lock.
     """
+    if host.dsh():
+        return False
     try:
         with store.file_lock(Path.home() / TRUST_LOCK):
             return _trusted_in(Path.home() / ".claude.json", path)
@@ -997,7 +999,7 @@ def _stays_put(ctx: GitContext, main: Path, tree: Path, notes: list[str] | None)
     """Is `tree` one `_release` leaves where it is before asking git: the main checkout, a
     tree a session's process still runs in, or one still holding a card only it has once every
     such card that can be has been carried to the main checkout?"""
-    return tree == main.resolve() or _a_session_still_works_in(tree, notes) \
+    return host.dsh() or tree == main.resolve() or _a_session_still_works_in(tree, notes) \
         or not _its_cards_carried(ctx, tree, notes)
 
 

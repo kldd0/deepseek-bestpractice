@@ -175,16 +175,23 @@ def decides_green(path: str) -> bool:
 
 
 def judge(ctx: GitContext, record: dict[str, Any], base: str, branch: str, session_id: str,
-          transcript_path: str) -> Judged:
+          transcript_path: str, command: str = "") -> Judged:
     """Everything the pull request of `branch` (its record `record`, merging into `base`) says
-    against its merge now, and what it notes. Asked in the tree the merge runs in."""
+    against its merge now, and what it notes. GitHub mode also binds the actual command to
+    the certified SHA, so a moving PR head cannot silently replace the tested commit."""
     judged = Judged()
     diff = _diff_of(ctx, record, base, branch)
+    github_verification = config.load(ctx).verification_mode == "github"
     if not diff.head:
+        if github_verification:
+            judged.problems.append("GitHub verification cannot determine the merge head")
         return judged
     deadline = time.monotonic() + NETWORK_SECONDS
-    _green_at_head(ctx, branch, diff.head, judged)
-    _github(ctx, int(record.get("number") or 0), diff.head, deadline, judged)
+    if github_verification:
+        judged.problems.extend(_hosted_at_head(ctx, record, diff.head, command, deadline))
+    else:
+        _green_at_head(ctx, branch, diff.head, judged)
+        _github(ctx, int(record.get("number") or 0), diff.head, deadline, judged)
     _behind(ctx, str(record.get("into") or base), branch, diff.head, deadline, judged)
     if diff.trunk:
         patch = patch_of(ctx, record, diff.head)
@@ -192,6 +199,42 @@ def judge(ctx: GitContext, record: dict[str, Any], base: str, branch: str, sessi
         _route(ctx, diff, branch, patch, judged)
         _founders_word_on(ctx, record, diff, session_id, transcript_path, judged)
     return judged
+
+
+def _hosted_at_head(ctx: GitContext, record: dict, head: str, command: str,
+                    deadline: float) -> list[str]:
+    """The remote source needs both CI provenance and an atomic condition on the merge."""
+    from . import hosted
+
+    problems = []
+    if not _pins_head(command, head):
+        problems.append("GitHub verification requires --match-head-commit " + head)
+    number = int(record.get("number") or 0)
+    if number <= 0:
+        return problems + ["GitHub verification needs the registered target PR number"]
+    problem = hosted.problem(ctx, head, require_clean=True, deadline=deadline, expected_pr=number)
+    if problem:
+        problems.append(problem)
+    return problems
+
+
+def _pins_head(command: str, head: str) -> bool:
+    """A subject that names a flag, or duplicate flags, cannot pin a merge."""
+    from . import pullrequest, shellcmd
+
+    argv = pullrequest._merge_call(command)
+    if not isinstance(argv, list):
+        return False
+    words = iter(shellcmd.without_redirections(argv[3:]))
+    pins = []
+    for word in words:
+        if word == "--match-head-commit":
+            pins.append(next(words, ""))
+        elif word.startswith("--match-head-commit="):
+            pins.append(word.split("=", 1)[1])
+        elif pullrequest._takes_value(word):
+            next(words, None)
+    return pins == [head]
 
 
 def _diff_of(ctx: GitContext, record: dict[str, Any], base: str, branch: str) -> _Diff:
@@ -409,14 +452,18 @@ def _route(ctx: GitContext, diff: _Diff, branch: str, patch: str, judged: Judged
 def note_a_review(ctx: GitContext, agent_type: str) -> None:
     """Record that an `independent-reviewer` started in this tree on the diff its branch's pull
     request has now. Called at SubagentStart, the one event that names the agent's kind."""
-    from . import evidence
-
     if agent_type.rsplit(":", 1)[-1] != REVIEWER or not ctx.branch:
         return
     # At the tree's own HEAD, which is what the agent reads; the pushed copy may be behind it.
     patch = patch_of(ctx, _record_here(ctx), "HEAD")
-    if not patch:
-        return
+    if patch:
+        _keep_review(ctx, patch)
+
+
+def _keep_review(ctx: GitContext, patch: str) -> bool:
+    """Keep the already determined patch, never re-resolve a moving ref here."""
+    from . import evidence
+
     path = store.tier_b(ctx, REVIEWS_DIR, f"{evidence._record_name(ctx.branch)}.json")
     try:
         with store.guarded_json(path, default={}) as box:
@@ -427,7 +474,8 @@ def note_a_review(ctx: GitContext, agent_type: str) -> None:
     except (store.LockTimeout, OSError):
         # The agent starts all the same (`subagent-brief` fails open); the merge then asks for
         # a review this record would have shown, which is one more spawn and nothing worse.
-        return
+        return False
+    return True
 
 
 def _record_here(ctx: GitContext) -> dict[str, Any]:

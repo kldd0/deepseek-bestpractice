@@ -2,11 +2,22 @@
 
 PY := python3
 
+# The Desktop Stop runner has no interactive shell activation. Use the worktree's
+# project interpreter for the test process and its child gates, but leave the CI
+# matrix and an explicitly activated environment alone.
+ifeq ($(strip $(CI)$(VIRTUAL_ENV)),)
+ifneq ($(shell test -f .venv/pyvenv.cfg && test -x .venv/bin/python3 && echo yes),)
+test test-fast needs-pytest: export PATH := $(CURDIR)/.venv/bin:$(PATH)
+test test-fast needs-pytest: export VIRTUAL_ENV := $(CURDIR)/.venv
+endif
+endif
+
 help:
 	@echo "make check   - everything CI runs: lint, tests, doctor, budget"
 	@echo "make test    - unit and end-to-end tests, one process (this is the gate)"
 	@echo "make test-fast - the same tests across shards, for the edit loop only"
 	@echo "make check-fast - every cheap check plus the sharded suite (~2 min, not the gate)"
+	@echo "make test-dsh - DSH adapter contracts (Node 22+); smoke-dsh - installed Harness integration"
 	@echo "make doctor  - prove each gate fires by attempting a known-bad action"
 	@echo "make lint    - syntax check and the stdlib-only constraint"
 	@echo "make docs    - the LLM-first documentation gate"
@@ -22,7 +33,20 @@ help:
 
 # One definition of done, identical in every session, with no --no-verify path.
 # Eight parallel sessions must not converge on eight notions of finished.
-check: lint docs slop polyglot knowledge skills shipped manifests test doctor budget
+.PHONY: test-dsh smoke-dsh
+# Dependency-free adapter tests. smoke-dsh additionally requires a local DSH installation.
+test-dsh:
+	@node --test tests-dsh/*.test.js
+
+smoke-dsh:
+	@node tools/dsh-smoke.cjs
+
+.PHONY: check-dsh
+# Release decisions must exercise the published host. Keep the full shared regression;
+# only the host-specific marketplace validator and doctor are replaced.
+check-dsh: lint docs slop polyglot knowledge skills shipped test-dsh smoke-dsh test budget
+
+check: lint docs slop polyglot knowledge skills shipped manifests test test-dsh doctor budget
 	@echo ""
 	@echo "check: all green"
 
@@ -84,7 +108,7 @@ test-fast: needs-pytest
 
 # The edit loop's whole gate: every cheap check (2s together) plus the sharded suite.
 # `check` stays what decides — this is what you run twenty times before you get there.
-check-fast: lint docs slop polyglot knowledge skills shipped test-fast
+check-fast: lint docs slop polyglot knowledge skills shipped test-dsh test-fast
 	@echo ""
 	@echo "check-fast: green — 'make check' is still what decides"
 

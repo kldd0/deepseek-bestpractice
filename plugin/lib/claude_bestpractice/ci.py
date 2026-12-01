@@ -27,8 +27,10 @@ import stat
 import subprocess
 from pathlib import Path
 
+from . import host
 from .gitctx import GitContext
 
+DSH_MARKER = "# claude-bestpractice host: dsh"
 HOOK_NAME = "pre-push"
 MARKER = "# claude-bestpractice pre-push gate"
 
@@ -169,13 +171,17 @@ unset GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM
 # database until they were killed by hand, and the next push sat in that project's own
 # queue waiting for them (#198).
 #
-# `setsid` when there is one, and plain execution when there is not: a hook that refuses
-# to run the checks because a convenience is missing would be a far worse failure than the
-# one this prevents. The trap forwards to the group, which is the whole point — killing
-# $! alone reproduces the bug exactly.
+# macOS has the setsid system call but does not ship the setsid command. Use the plugin's
+# Python there: exec keeps $! equal to the new group ID. If neither launcher is available,
+# run the checks directly rather than refusing the push without running them.
 _group=""
 _reap() {{
-    if [ -n "$_group" ]; then kill -TERM "-$_group" 2>/dev/null || true; fi
+    if [ -n "$_group" ] && ! kill -TERM "-$_group" 2>/dev/null; then
+        # The launcher may not have created the group yet. Signal it, then retry the group
+        # in case it was created between the two signals.
+        kill -TERM "$_group" 2>/dev/null || true
+        kill -TERM "-$_group" 2>/dev/null || true
+    fi
 }}
 trap '_reap; exit 143' HUP INT TERM
 
@@ -195,7 +201,12 @@ _cbp_run() {{
         "$@"
         return $?
     fi
-    setsid "$@" &
+    if [ "$_cbp_setsid" = python ]; then
+        set -- "$_cbp_python" -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+    else
+        set -- setsid "$@"
+    fi
+    "$@" &
     _group=$!
     _cbp_status=0
     wait "$_group" || _cbp_status=$?
@@ -204,8 +215,11 @@ _cbp_run() {{
 }}
 
 _cbp_setsid=""
+_cbp_python=__SESSION_PYTHON__
 if command -v setsid >/dev/null 2>&1; then
-    _cbp_setsid=1
+    _cbp_setsid=setsid
+elif [ -n "$_cbp_python" ] && [ -x "$_cbp_python" ]; then
+    _cbp_setsid=python
 fi
 
 # A pre-push hook that was already here runs first, with the same stdin and arguments
@@ -362,6 +376,16 @@ exit 1"""
 NO_RUNNER_TIER = "# (no test runner was detectable in this project at install time)"
 
 
+def _ci_cli() -> str:
+    """Use this install, even when git runs the hook outside a chat."""
+    import sys
+    from shlex import quote
+
+    cli = Path(__file__).resolve().parents[2] / "bin" / "claude-bp-ci"
+    prefix = "env BESTPRACTICE_HOST=dsh " if host.dsh() else ""
+    return f"{prefix}{quote(sys.executable)} {quote(str(cli))}"
+
+
 def _recorder() -> str:
     """The command that records a green pre-push run, with absolute paths baked in.
 
@@ -378,11 +402,7 @@ def _recorder() -> str:
     resolved. Failure is swallowed: recording is bookkeeping, and a push that passed its
     checks must never be refused because the bookkeeping did not land.
     """
-    import sys
-    from shlex import quote
-
-    recorder = Path(__file__).resolve().parent.parent.parent / "bin" / "claude-bp-ci"
-    return f"{quote(sys.executable)} {quote(str(recorder))} record-green"
+    return f"{_ci_cli()} record-green"
 
 
 def _run_recorder() -> str:
@@ -392,11 +412,7 @@ def _run_recorder() -> str:
     outcome. Only the observation is banked, never a blocker: what a failed run is allowed
     to do here is stop three surfaces claiming that nothing ever ran on this branch (#198).
     """
-    import sys
-    from shlex import quote
-
-    recorder = Path(__file__).resolve().parent.parent.parent / "bin" / "claude-bp-ci"
-    return f"{quote(sys.executable)} {quote(str(recorder))} record-run"
+    return f"{_ci_cli()} record-run"
 
 
 def _green_check() -> str:
@@ -406,11 +422,7 @@ def _green_check() -> str:
     hook only skips when this exits 0, so a missing interpreter, a stripped environment or
     an unreadable record all mean the suite runs.
     """
-    import sys
-    from shlex import quote
-
-    checker = Path(__file__).resolve().parent.parent.parent / "bin" / "claude-bp-ci"
-    return f"{quote(sys.executable)} {quote(str(checker))} green-covers-tree"
+    return f"{_ci_cli()} green-covers-tree"
 
 
 def hook_body(ctx: GitContext | None = None) -> str:
@@ -422,6 +434,7 @@ def hook_body(ctx: GitContext | None = None) -> str:
     The cost is that it goes stale if the project changes runner, which `claude-bp-ci`
     fixes and the comment in the script says so.
     """
+    import sys
     from shlex import quote
 
     command = []
@@ -446,6 +459,10 @@ def hook_body(ctx: GitContext | None = None) -> str:
             quoted=quote(joined),
         )
     body = HOOK_TEMPLATE.replace("__TEST_COMMAND__", rendered)
+    body = body.replace("__SESSION_PYTHON__", quote(sys.executable if hasattr(os, "setsid") else ""))
+    if host.dsh():
+        body = body.replace(MARKER + "\n", MARKER + "\n" + DSH_MARKER + "\n", 1)
+        body = body.replace("$(claude-bp-ci --print-test-command", f"$({_ci_cli()} --print-test-command")
     body = body.replace("__RECORD_GREEN__", _recorder())
     body = body.replace("__RECORD_RUN__", _run_recorder())
     body = body.replace("__GREEN_COVERS__", _green_check())
@@ -460,11 +477,7 @@ ONE_AT_A_TIME = "one-at-a-time"
 def _one_at_a_time() -> str:
     """The command the hook puts in front of its checks, absolute as `_recorder` is. Run with
     nothing after its `--`, it holds nothing and exits 0: the hook's probe that it can run."""
-    import sys
-    from shlex import quote
-
-    runner = Path(__file__).resolve().parent.parent.parent / "bin" / "claude-bp-ci"
-    return f"{quote(sys.executable)} {quote(str(runner))} {ONE_AT_A_TIME} --"
+    return f"{_ci_cli()} {ONE_AT_A_TIME} --"
 
 
 def heavy_lock() -> Path:
@@ -560,7 +573,7 @@ def refresh(ctx: GitContext) -> bool:
     from . import __version__
 
     current = stamped_version(ctx)
-    if not current or current == __version__:
+    if not current or current == __version__ or _other_host(ctx):
         return False
     _carry_the_displaced_hook(ctx)
     try:
@@ -699,6 +712,18 @@ def our_hook(path: Path) -> bool:
     return MARKER in text or FOUNDER_OS_MARKER in text
 
 
+def _other_host(ctx: GitContext) -> bool:
+    """The clone has only one pre-push hook; don't rebind another host's installation."""
+    try:
+        text = hook_path(ctx).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return (MARKER in text or FOUNDER_OS_MARKER in text) and (DSH_MARKER in text) != host.dsh()
+
+
+_OTHER_HOOK = "pre-push belongs to the other host's bestpractice installation; left unchanged"
+
+
 def _make_executable(path: Path) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
@@ -796,6 +821,8 @@ def install(ctx: GitContext) -> tuple[bool, str]:
     shared = shared_hooks(ctx)
     if shared:
         return False, _shared_note(ctx, shared)
+    if _other_host(ctx):
+        return False, _OTHER_HOOK
     # Asking for it back is consent, and it has to clear the opt-out or `claude-bp-ci local`
     # would appear to work and be undone by the next session start.
     with contextlib.suppress(OSError):
@@ -939,6 +966,8 @@ def _rebaked(ctx: GitContext) -> bool:
 
 def remove(ctx: GitContext) -> tuple[bool, str]:
     """Take the hook out and put back whatever was there before it."""
+    if _other_host(ctx):
+        return False, _OTHER_HOOK
     # Recorded before the unlink, and recorded even when there was nothing to remove, so
     # that `off` means "stay off". Without this, SessionStart re-arms what the founder
     # just switched off and the only way to keep it off is to keep running `off` — which

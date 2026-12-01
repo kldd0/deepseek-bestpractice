@@ -3238,6 +3238,9 @@ def verify_now(ctx: GitContext) -> tuple[str, Verdict | None, bool]:
     """
     from . import config
 
+    if config.load(ctx).verification_mode == "github":
+        return ("verification_mode github: local tests were not run; merge checks trusted GitHub CI "
+                "on its exact head, and local history remains unchanged", None, False)
     if _inside_our_own_run(ctx):
         return "this is inside a run the gate started, and such a run starts no other", None, False
     entry = red(ctx)

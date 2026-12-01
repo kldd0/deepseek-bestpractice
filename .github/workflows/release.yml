@@ -26,6 +26,10 @@ permissions:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: publish-dsh-main
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -78,9 +82,26 @@ jobs:
         if: steps.existing.outputs.release == 'no'
         run: python -m pip install --quiet --disable-pip-version-check pytest
 
-      - name: Prove it before publishing it
+      - uses: actions/setup-node@v4
         if: steps.existing.outputs.release == 'no'
-        run: make check
+        with:
+          node-version: '24'
+
+      - uses: ./.github/actions/setup-dsh
+        if: steps.existing.outputs.release == 'no'
+
+      - name: Prove the DeepSeek Harness release
+        if: steps.existing.outputs.release == 'no'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          test "$(node -p 'require("./package.json").version')" = "$VERSION"
+          archive=$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP")
+          export DSH_BP_PACKAGE_TGZ="$RUNNER_TEMP/$archive"
+          test -s "$DSH_BP_PACKAGE_TGZ"
+          sha256sum "$DSH_BP_PACKAGE_TGZ" > "$RUNNER_TEMP/dsh-package.sha256"
+          make check-dsh
+          echo "DSH_BP_PACKAGE_TGZ=$DSH_BP_PACKAGE_TGZ" >> "$GITHUB_ENV"
 
       - name: Notes, or refuse
         if: steps.existing.outputs.release == 'no'
@@ -92,29 +113,10 @@ jobs:
       - name: Tag and release
         if: steps.existing.outputs.release == 'no'
         env:
+          TAG: v${{ steps.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # `gh release create` creates the tag at this commit when it does not exist, so
-          # the tag can never point at anything but the code that was just proven.
-          if gh release create "v${{ steps.version.outputs.version }}" \
-               --target "${{ github.sha }}" \
-               --title "v${{ steps.version.outputs.version }}" \
-               --notes-file /tmp/notes.md; then
-            echo "Released v${{ steps.version.outputs.version }} at ${{ github.sha }}"
-            exit 0
-          fi
-
-          # A bare 403 here reads as a broken workflow and is a settings checkbox. The
-          # `permissions:` block above asks for contents:write; an organization or
-          # repository configured to withhold it wins, and says so only in a status code.
-          echo "::error title=Release refused::gh release create failed."
-          cat >&2 <<'WHY'
-
-          If that was a 403, GITHUB_TOKEN does not have write access here. Fix it at
-              Settings -> Actions -> General -> Workflow permissions
-                  -> Read and write permissions
-          The `permissions: contents: write` block in this file cannot grant what the
-          repository withholds. Nothing was tagged, so re-running after the change is
-          safe: this job is a no-op once the release exists.
-          WHY
-          exit 1
+          sha256sum --check "$RUNNER_TEMP/dsh-package.sha256"
+          bash tools/release_tag.sh "$TAG" "$GITHUB_SHA"
+          gh release create "$TAG" "$DSH_BP_PACKAGE_TGZ" --verify-tag \
+            --title "$TAG" --notes-file /tmp/notes.md

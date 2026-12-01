@@ -20,7 +20,7 @@ import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import store
+from . import host, store
 from .gitctx import quiet_env
 
 SHIPPED = Path(__file__).resolve().parent.parent.parent / "skills"
@@ -314,6 +314,8 @@ class Account:
 
 def inventory(root: Path, home: Path | None = None) -> list[Listed]:
     """Every skill a session in the tree at `root` can load, by source."""
+    if host.dsh():
+        return _project(root)
     home = home or Path.home()
     return [*_project(root), *_user(home), *_synced(home), *_plugins(root, home)]
 
@@ -355,10 +357,12 @@ def accounts(home: Path | None = None) -> list[Account]:
     in milliseconds, and `skills` with each `name`. A sign-in as another account starts a new
     folder and leaves the old one as it was, its skills loaded by no session.
     """
+    if host.dsh():
+        return []
     found: list[Account] = []
     try:
-        folders = [path for path in ((home or Path.home()) / ".claude" / "skills"
-                                     / "synced").iterdir() if path.is_dir()]
+        synced = (home or Path.home()) / ".claude" / "skills" / "synced"
+        folders = list(filter(Path.is_dir, synced.iterdir()))
     except OSError:
         return []
     for folder in folders:
@@ -411,6 +415,8 @@ def plugin_copies(root: Path, home: Path) -> list[tuple[str, Path]]:
 def enabled_plugins(root: Path, home: Path) -> list[str]:
     """`<plugin>@<marketplace>` for each plugin `enabledPlugins` turns on: the user's settings,
     then the project's, then the project's local file, a later one overriding an earlier."""
+    if host.dsh():
+        return []
     enabled: dict[str, bool] = {}
     for settings in (home / ".claude" / "settings.json", root / ".claude" / "settings.json",
                      root / ".claude" / "settings.local.json"):

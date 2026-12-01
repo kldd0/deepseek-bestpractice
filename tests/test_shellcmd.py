@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import pathlib
 import shlex
+import shutil
 import subprocess
 import tempfile
 import sys
@@ -22,6 +23,9 @@ from unittest import mock
 from helpers import BIN, RepoCase
 
 from claude_bestpractice import ci, gitpolicy, pullrequest, shellcmd, vouch
+
+# Resolve the test oracle before fixtures replace PATH with a directory of stubs.
+BASH = shutil.which("bash") or "bash"
 
 
 def gate_decision(repo: pathlib.Path, command: str) -> str:
@@ -304,12 +308,12 @@ class TestALineTheShellWillNotParse(unittest.TestCase):
     def test_bash_agrees_these_are_malformed(self):
         """The list above is checked against the shell, not against our opinion of it."""
         for line in self.MALFORMED:
-            proc = subprocess.run(["bash", "-nc", line], capture_output=True)
+            proc = subprocess.run([BASH, "-nc", line], capture_output=True)
             self.assertNotEqual(0, proc.returncode, f"bash accepts {line!r}")
 
     def test_bash_agrees_these_are_fine(self):
         for line in self.WELL_FORMED:
-            proc = subprocess.run(["bash", "-nc", line], capture_output=True)
+            proc = subprocess.run([BASH, "-nc", line], capture_output=True)
             self.assertEqual(0, proc.returncode, f"bash rejects {line!r}")
 
     def test_a_malformed_line_yields_nothing_to_judge(self):
@@ -457,7 +461,7 @@ class TestANewlineEndsACommand(unittest.TestCase):
 
     def test_bash_reads_these_lines_the_same_way(self):
         """The split above is the shell's, checked against the shell."""
-        proc = subprocess.run(["bash", "-c", "echo a#b && echo two\necho a\\|\necho three"],
+        proc = subprocess.run([BASH, "-c", "echo a#b && echo two\necho a\\|\necho three"],
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(["a#b", "two", "a|", "three"], proc.stdout.split())
 
@@ -518,7 +522,7 @@ class TestADocumentReadInsideASubstitution(unittest.TestCase):
         self.assertEqual(5, pullrequest.merge_target("Bash", line, {}))
 
     def test_bash_reads_it_as_one_command_with_the_document_whole(self):
-        proc = subprocess.run(["bash", "-c", self.line("printf '%s\\n'")],
+        proc = subprocess.run([BASH, "-c", self.line("printf '%s\\n'")],
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(f"--body\n{self.BODY}\n", proc.stdout)
 
@@ -550,7 +554,7 @@ class TestWhatAProgramIsHanded(unittest.TestCase):
             prog.write_text('#!/bin/sh\nfor word in "$@"; do printf "%s\\0" "$word"; done >&3\n',
                             encoding="utf-8")
             prog.chmod(0o755)
-            proc = subprocess.run(["bash", "-c", f"{line} 3>words", "bash"], cwd=tmp,
+            proc = subprocess.run([BASH, "-c", f"{line} 3>words", "bash"], cwd=tmp,
                                   env={"PATH": f"{tmp}:/usr/bin:/bin"}, capture_output=True,
                                   text=True, timeout=30)
             self.assertEqual(0, proc.returncode, proc.stderr)
@@ -592,7 +596,7 @@ class TestAQuotedOperatorIsAWord(unittest.TestCase):
                 self.assertEqual(expected, shellcmd.segments(line))
 
     def test_bash_reads_it_as_one_command(self):
-        proc = subprocess.run(["bash", "-c", "printf '<%s>' ';' x '|' \\( && echo"],
+        proc = subprocess.run([BASH, "-c", "printf '<%s>' ';' x '|' \\( && echo"],
                               capture_output=True, text=True, timeout=30)
         self.assertEqual("<;><x><|><(>\n", proc.stdout)
 
@@ -620,8 +624,10 @@ class TestWhetherTheLineFailsWithTheCommand(unittest.TestCase):
             fake.chmod(0o755)
             for line, masked in self.LINES:
                 with self.subTest(line=line):
-                    proc = subprocess.run(["bash", "-c", line], cwd=tmp, timeout=30,
-                                          env={"PATH": f"{tmp}:/usr/bin:/bin"})
+                    # Background commands inherit the pipe: EOF keeps their fake gh
+                    # and working directory in place until they too have exited.
+                    proc = subprocess.run([BASH, "-c", line], cwd=tmp, timeout=30,
+                                          capture_output=True, env={"PATH": f"{tmp}:/usr/bin:/bin"})
                     self.assertEqual(bool(masked), proc.returncode == 0)
                     [merge] = shellcmd.runs(line, "gh", "pr", "merge")
                     self.assertEqual(masked, shellcmd.masked_by(line, merge))
@@ -685,7 +691,7 @@ class TestWhatAShellRunsFromAString(unittest.TestCase):
                               ("cat <<EOF\n\\$(gh pr merge 5)\nEOF", False)):
                 mark = pathlib.Path(tmp) / f"mark-{uuid.uuid4().hex}"
                 with self.subTest(line=line):
-                    subprocess.run(["bash", "-c", line], cwd=tmp, capture_output=True, timeout=30,
+                    subprocess.run([BASH, "-c", line], cwd=tmp, capture_output=True, timeout=30,
                                    env={"PATH": f"{tmp}:/usr/bin:/bin", "MARK": str(mark)})
                     self.assertEqual(ran, mark.exists())
 

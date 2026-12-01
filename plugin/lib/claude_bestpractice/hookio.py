@@ -23,6 +23,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, NoReturn
 
+from . import host
+
 # The documented ceiling for injected context. The knowledge layer is sized to sit
 # exactly under it so the same payload works as a committed file or as an injection.
 MAX_ADDITIONAL_CONTEXT_CHARS = 10_000
@@ -164,7 +166,7 @@ def composed_from(session_id: str, harness_id: str) -> bool:
 
 def current_session_id(cwd: str) -> str:
     """This process's session identity, for a CLI running inside a session. "" outside."""
-    harness = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    harness = host.chat_id()
     return compose_session_id(harness, cwd) if harness else ""
 
 
@@ -445,6 +447,12 @@ def repo(cwd: Any) -> Any:
     try:
         return resolve(cwd)
     except GitError as exc:
+        # A DSH sandbox may expose the checkout's gitfile but not the Git
+        # metadata it names. This is a failed check, not an out-of-repo call.
+        if host.dsh():
+            tree = _tree_holding(str(Path(cwd or os.getcwd()).resolve()))
+            if tree and (Path(tree) / ".git").is_file():
+                raise RuntimeError("Cannot resolve worktree metadata; check access to the Git common dir.") from exc
         raise NotApplicable(str(exc)) from exc
 
 

@@ -36,7 +36,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import store
+from . import host, store
 from .gitctx import GitContext
 
 RULES_DIR = ".claude/rules"
@@ -235,7 +235,8 @@ def rules(ctx: GitContext, user_dir: Path | None = None) -> list[Rule]:
     found: list[Rule] = []
     places = [(ctx.worktree_root / RULES_DIR, ctx.worktree_root, "")]
     user = user_dir if user_dir is not None else _user_rules_dir()
-    places.append((user, user, "~/.claude/rules/"))
+    if not host.dsh():
+        places.append((user, user, "~/.claude/rules/"))
     for directory, base, prefix in places:
         if not directory.is_dir():
             continue
@@ -446,6 +447,8 @@ def memory_index(ctx: GitContext) -> Path | None:
     """
     from . import worktree
 
+    if host.dsh():
+        return None
     try:
         main = str(worktree.main_checkout(ctx))
     except Exception:  # noqa: BLE001 - an unlistable clone still has the tree it is in
@@ -686,7 +689,7 @@ def auto_memory_on(ctx: GitContext) -> bool:
     """Whether Claude Code loads MEMORY.md here: off by `CLAUDE_CODE_DISABLE_AUTO_MEMORY` in the
     environment or a settings file's `env`, or by `autoMemoryEnabled: false`. The founder's
     machine runs with it off, where the index reaches no session on its own."""
-    if _switched_off(os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "")):
+    if host.dsh() or _switched_off(os.environ.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "")):
         return False
     root = ctx.worktree_root
     for settings in (_config_dir() / "settings.json", root / ".claude" / "settings.json",
@@ -727,8 +730,9 @@ def cost(ctx: GitContext) -> tuple[int, list[tuple[str, int]]]:
     the founder's `~/.claude/CLAUDE.md` and rules, and MEMORY.md as far as it loads."""
     from . import knowledge
 
-    candidates = [*knowledge.at_launch(ctx), ctx.worktree_root / ".claude" / "CLAUDE.md",
-                  _config_dir() / "CLAUDE.md"]
+    candidates = [*knowledge.at_launch(ctx), ctx.worktree_root / ".claude" / "CLAUDE.md"]
+    if not host.dsh():
+        candidates.append(_config_dir() / "CLAUDE.md")
     candidates += [rule.path for rule in rules(ctx) if not rule.paths]
     seen: set[str] = set()
     files: list[tuple[str, int]] = []
@@ -856,6 +860,8 @@ def mcp_servers(ctx: GitContext) -> list[tuple[str, str, str]]:
     Denied ones are left out; claude.ai connectors arrive at runtime and are not on disk."""
     from . import skills
 
+    if host.dsh():
+        return []
     data = _claude_json()
     found = _servers_in(data.get("mcpServers"), "", "user")
     project = (data.get("projects") or {}).get(str(ctx.worktree_root)) if isinstance(

@@ -170,8 +170,9 @@ def new_dependencies(ctx: GitContext, changed: list[str], baseline: str) -> list
         if Path(rel).name not in MANIFESTS:
             continue
         before = _already_there(ctx, rel, baseline, floor)
-        after = _dependency_names((ctx.worktree_root / rel).read_text(encoding="utf-8", errors="replace")
-                                  if (ctx.worktree_root / rel).is_file() else "")
+        path = ctx.worktree_root / rel
+        after = _manifest_names(rel, path.read_text(encoding="utf-8", errors="replace")
+                                if path.is_file() else "")
         added.extend(sorted(after - before))
     return added
 
@@ -208,7 +209,7 @@ def _already_there(ctx: GitContext, rel: str, baseline: str, floor: str) -> set[
     before: set[str] = set()
     for ref in (baseline, floor, *_arriving(ctx)):
         if ref:
-            before |= _dependency_names(_show(ctx, ref, rel))
+            before |= _manifest_names(rel, _show(ctx, ref, rel))
     return before
 
 
@@ -281,6 +282,27 @@ _NOT_PACKAGES = {
 # compared as a new dependency, and so were `Kotlin`, `RN` and `versionCode` from a comment in
 # its build.gradle (reported on 1.70.1 and 2.2.0).
 _COMMENT_OR_QUOTED = re.compile(r"""("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(?<![:\w])(?:#|//)[^\n]*""")
+
+
+def _manifest_names(rel: str, text: str) -> set[str]:
+    """npm names are keys, not fragments of version constraints in unrelated sections."""
+    if Path(rel).name == "package.json" and text.strip():
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            return _dependency_names(text)
+        if isinstance(data, dict):
+            names: set[str] = set()
+            for key in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+                group = data.get(key)
+                if isinstance(group, dict):
+                    names.update(group)
+            for key in ("bundleDependencies", "bundledDependencies"):
+                group = data.get(key)
+                if isinstance(group, list):
+                    names.update(x for x in group if isinstance(x, str))
+            return names
+    return _dependency_names(text)
 
 
 def _dependency_names(text: str) -> set[str]:

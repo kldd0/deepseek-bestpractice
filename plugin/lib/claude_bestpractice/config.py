@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import MARKETPLACE, PLUGIN, store
+from . import MARKETPLACE, PLUGIN, host, store
 from .gitctx import GitContext
 
 CONFIG_NAME = "config.json"
@@ -76,6 +76,8 @@ class Config:
     # Their word, never the session's: this file is on `PROTECTED_STATE`, so the party being
     # gated cannot write it, and `claude-bp set` refuses until they have said the line.
     enabled: bool = True
+    # Opt-in through the existing founder-owned literal switch, never inferred.
+    verification_mode: str = "local"
     test_command: list[str] = field(default_factory=list)
     # One suite per PATH, for the repositories that have more than one. A mobile app and a
     # backend in one tree are two suites, and the backend's says nothing about the app: a
@@ -235,6 +237,7 @@ class Config:
     def to_dict(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,
+            "verification_mode": self.verification_mode,
             "test_command": self.test_command,
             "test_commands": self.test_commands,
             "detect_suites": self.detect_suites,
@@ -369,6 +372,7 @@ def _make_has_test(root: Path) -> bool:
 # than one written out.
 _EXPECTED: dict[str, type] = {
     "enabled": bool,
+    "verification_mode": str,
     "test_command": list,
     "test_commands": dict,
     "detect_suites": bool,
@@ -827,6 +831,8 @@ def coerce(key: str, value: Any) -> tuple[Any, str]:
     want = _EXPECTED.get(key)
     if want is None:
         return value, f"unknown key {key!r}"
+    if key == "verification_mode" and value not in ("local", "github"):
+        return None, "verification_mode: expected local or github"
     coerced = _COERCERS[want](value)
     return (coerced, "") if coerced is not None else (None, f"{key}: expected {_NAMES[want]}, got {value!r}")
 
@@ -1093,6 +1099,8 @@ def disabled_for_project(ctx: GitContext) -> str:
     Asked of the main checkout first, where the founder throws it, and then of the tree
     asking: a copy there is one the harness also reads for a session started in it.
     """
+    if host.dsh():  # enabledPlugins belongs to Claude Code, not this host.
+        return ""
     for root in dict.fromkeys((founders_tree(ctx), ctx.worktree_root)):
         for rel in PROJECT_SETTINGS:
             raw = store.read_json(root / rel, default={})

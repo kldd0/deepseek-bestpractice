@@ -1,0 +1,82 @@
+- insert:
+    - id: deepseek-bestpractice
+      name: '@local/deepseek-bestpractice'
+      config: {}
+    - id: bp-skills-core
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      disabled: false
+      config:
+        providerName: bp-core
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs: !!js process.getBuiltinModule('node:module').createRequire(baseUrl)('@local/deepseek-bestpractice/resources').skillDirs('core')
+    - id: bp-skills-curated
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      disabled: false
+      config:
+        providerName: bp-curated
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs: !!js process.getBuiltinModule('node:module').createRequire(baseUrl)('@local/deepseek-bestpractice/resources').skillDirs('curated')
+    - id: bp-skills-design
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      disabled: true
+      config:
+        providerName: bp-design
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs: !!js process.getBuiltinModule('node:module').createRequire(baseUrl)('@local/deepseek-bestpractice/resources').skillDirs('design')
+    - id: bp-skills-engineering
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      disabled: true
+      config:
+        providerName: bp-engineering
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs: !!js process.getBuiltinModule('node:module').createRequire(baseUrl)('@local/deepseek-bestpractice/resources').skillDirs('engineering')
+    - id: bp-skills-growth
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      disabled: true
+      config:
+        providerName: bp-growth
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs: !!js process.getBuiltinModule('node:module').createRequire(baseUrl)('@local/deepseek-bestpractice/resources').skillDirs('growth')
+    - id: bp-skills-mobile
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      disabled: true
+      config:
+        providerName: bp-mobile
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs: !!js process.getBuiltinModule('node:module').createRequire(baseUrl)('@local/deepseek-bestpractice/resources').skillDirs('mobile')
+    - id: bp-skills-research
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      disabled: true
+      config:
+        providerName: bp-research
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs: !!js process.getBuiltinModule('node:module').createRequire(baseUrl)('@local/deepseek-bestpractice/resources').skillDirs('research')
+    - id: bp-mcp-parallel
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        transport: streamable-http
+        serverName: parallel
+        url: !!js process.getBuiltinModule('node:module').createRequire(baseUrl)('@local/deepseek-bestpractice/resources').mcpUrl('parallel')
+        failOnStartupError: false
+    - id: bp-mcp-exa
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        transport: streamable-http
+        serverName: exa
+        url: !!js process.getBuiltinModule('node:module').createRequire(baseUrl)('@local/deepseek-bestpractice/resources').mcpUrl('exa')
+        failOnStartupError: false
+    - id: bp-role-delegation
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: spawn
+        toolName: bestpractice_agent
+        agentPreset: bp-independent-reviewer
+        allowedAgentPresets: !!js process.getBuiltinModule('node:module').createRequire(baseUrl)('@local/deepseek-bestpractice/resources').roleIds()
+        modelSelection: true

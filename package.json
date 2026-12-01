@@ -1,0 +1,33 @@
+{
+  "name": "@local/deepseek-bestpractice",
+  "version": "2.25.0",
+  "description": "Repository evidence gates, memory and worktree coordination for DeepSeek Harness",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "main": "./dsh/index.js",
+  "exports": {
+    ".": "./dsh/index.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./client": "./dsh/board-client.js",
+    "./resources": "./dsh/resources.js",
+    "./role-tools": "./dsh/resources-role-tools.js",
+    "./locale/*.json": "./dsh/locale/*.json",
+    "./icon": "./dsh/icon.svg"
+  },
+  "files": ["dsh", "cordis.patch.yml", "plugin/bin", "plugin/lib/**/*.py", "plugin/hooks", "plugin/skills", "plugin/agents", "plugin/commands", "plugin/.mcp.json", "plugin/.claude-plugin", "packs", "docs/DSH.md", "LICENSE"],
+  "scripts": {
+    "test": "node --test tests-dsh/*.test.js && make test",
+    "test:dsh": "node --test tests-dsh/*.test.js"
+  },
+  "engines": { "dsh": ">=0.2.2-rc.5 <0.3.0" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-ui-commands", "@deepseek-ai/dsh-client-locale"]
+    }
+  }
+}

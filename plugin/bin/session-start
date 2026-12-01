@@ -26,7 +26,7 @@ from claude_bestpractice import upgrade as _upgrade  # noqa: E402
 
 _upgrade.handover(Path(__file__))
 
-from claude_bestpractice import board, ci, config, evidence, fuse, globalsettings, hookio, knowledge, limits, migrate, onboard, plan, policy, pullrequest, rulescope, safetynet, selfupdate, sessions, skillcheck, skilluse, spend, stage, store, upgrade, worktree  # noqa: E402
+from claude_bestpractice import board, ci, config, evidence, fuse, globalsettings, hookio, host, knowledge, limits, migrate, onboard, plan, policy, pullrequest, rulescope, safetynet, selfupdate, sessions, skillcheck, skilluse, spend, stage, store, upgrade, worktree  # noqa: E402
 from claude_bestpractice.gitctx import GitContext, GitError, resolve, stash_baseline  # noqa: E402
 
 
@@ -481,6 +481,8 @@ def _worktree_line(ctx: GitContext, cfg, session_id: str = "") -> str:
     """
     if not cfg.require_worktree or ctx.is_worktree:
         return ""
+    if host.dsh():
+        return "\nworktree: use create_worktree before writing in this main checkout."
     try:
         standing = worktree.own_tree(ctx, session_id)
     except GitError:
@@ -537,7 +539,7 @@ def main() -> None:
 
     # Before the baseline is taken, so a session starting in the main checkout starts on the
     # trunk as the clone last fetched it, and its diff is measured from there.
-    leveled = worktree.level_with_the_trunk(
+    leveled = "" if host.dsh() else worktree.level_with_the_trunk(
         ctx, sessions.live_sessions(ctx, exclude=event.session_id, live=running))
     if leveled:
         ctx = hookio.repo(event.cwd or os.getcwd())
@@ -563,16 +565,16 @@ def main() -> None:
     # branch over an empty directory. Only trees it provisioned, only for sessions that are
     # gone, and only via `git worktree remove`, which refuses rather than destroys when
     # there is anything there — and a branch only where its work is already in the trunk.
-    swept = worktree.reap_unused(ctx, {rec.session_id for rec in others} | {me.session_id})
+    swept = [] if host.dsh() else worktree.reap_unused(ctx, {rec.session_id for rec in others} | {me.session_id})
     leases = {rec.session_id: sessions.leases_held_by(ctx, rec.session_id) for rec in others}
 
     # Repairs are the plugin's own state and run themselves. Adoption rewrites files in
     # the founder's repository and does not — it is surfaced by `_knowledge_line` and
     # applied by one command.
-    repaired = migrate.repair(ctx)
+    repaired = [] if host.dsh() else migrate.repair(ctx)
     # Every start, not once per clone: a tree added or pulled since the upgrade can track the
     # ledger again, and its next transition put it back into git (decision 0018).
-    kept_out = migrate.keep_the_ledger_out(ctx)
+    kept_out = "" if host.dsh() else migrate.keep_the_ledger_out(ctx)
     repaired += [f"ledger: {kept_out}"] if kept_out else []
 
     # Settled before the board names them. A pull request closed on the website, or merged
@@ -600,6 +602,13 @@ def main() -> None:
     # What this start did, or what holds for this session alone: said every time it holds.
     body = f"\nstage: {resolved_stage} (computed from the repository, not configured)"
     body += "\n" + _autonomy_line(cfg.autonomy)
+    if host.dsh():
+        # DSH does not automatically load the repository's Claude rule hierarchy.
+        layer = knowledge.load(ctx)
+        for name, text in ((knowledge.PRODUCT, layer.product), (knowledge.GLOSSARY, layer.glossary),
+                           (knowledge.INDEX, layer.index)):
+            if text.strip():
+                body += f"\n{knowledge.RULES_DIR}/{name} (excerpt):\n{text.strip()[:400]}"
     body += _config_line(ctx, complaints)
     body += _armed_line(ctx)
     body += _swept_line(swept)
@@ -618,8 +627,9 @@ def main() -> None:
         body += safetynet.line(ctx, resolved_stage)
     # The founder's global defaults, held by the plugin (decision 0117): written where due, and
     # said only when something moved.
-    with contextlib.suppress(Exception):
-        body += globalsettings.line(globalsettings.apply(project=ctx.worktree_root))
+    if not host.dsh():
+        with contextlib.suppress(Exception):
+            body += globalsettings.line(globalsettings.apply(project=ctx.worktree_root))
     # Once a week, every project's spend replayed at lower ceilings: local, no model call.
     with contextlib.suppress(Exception):
         body += spend.weekly_line(ctx)
@@ -629,13 +639,13 @@ def main() -> None:
     # Brought up to date here rather than named as a command, because the command was
     # refused by the classifier it exists to inform (#116). Writes nothing when nothing
     # moved, which is every session after the first.
-    changed, standing = policy.refresh(ctx, cfg.test_command)
+    changed, standing = ("", "") if host.dsh() else policy.refresh(ctx, cfg.test_command)
     body += changed
     line = _worktree_line(ctx, cfg, event.session_id)
     body += line
     # Only alongside the rule itself, and only for a tree outside `.claude/worktrees/`: empty
     # for a session already in a worktree, which is not about to be asked anything.
-    body += worktree.permission_advice(ctx, event.session_id) if line else ""
+    body += worktree.permission_advice(ctx, event.session_id) if line and not host.dsh() else ""
     # What this upgrade actually changed here, and only when it changed something.
     body += migrate.repaired_line(repaired)
     loose = migrate.line(ctx)
@@ -646,10 +656,11 @@ def main() -> None:
     # The plugin brings its own update to disk, in a process nobody waits on, at most every
     # six hours, and says once what the last run brought (decision 0102). From every place
     # a plugin installed for this project may have been installed from.
-    with contextlib.suppress(Exception):
-        body += selfupdate.line()
-        selfupdate.start([ctx.worktree_root, worktree.main_checkout(ctx),
-                          *[Path(p) for p in [os.environ.get("CLAUDE_PROJECT_DIR", "")] if p]])
+    if not host.dsh():
+        with contextlib.suppress(Exception):
+            body += selfupdate.line()
+            selfupdate.start([ctx.worktree_root, worktree.main_checkout(ctx),
+                              *[Path(p) for p in [os.environ.get("CLAUDE_PROJECT_DIR", "")] if p]])
 
     # The board goes first and fits what these lines leave of the budget, the fence it is
     # carried in counted; under `BOARD_FLOOR` it is cut rather than lose its sessions block.

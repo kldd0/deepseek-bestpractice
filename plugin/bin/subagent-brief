@@ -27,7 +27,7 @@ from claude_bestpractice import upgrade as _upgrade  # noqa: E402
 
 _upgrade.handover(Path(__file__))
 
-from claude_bestpractice import hookio, knowledge, mergecheck, repomap  # noqa: E402
+from claude_bestpractice import hookio, host, knowledge, mergecheck, repomap  # noqa: E402
 from claude_bestpractice.gitctx import resolve  # noqa: E402
 
 # Deliberately small. This is re-paid on every spawn, and at several parallel sessions
@@ -92,11 +92,25 @@ def main() -> None:
     ctx = hookio.repo(event.cwd or os.getcwd())
     # The one event that names the agent's kind: a reviewer starting here is the review a merge
     # past the short path waits for, on the diff the branch has now (decision 0120).
-    mergecheck.note_a_review(ctx, str(event.raw.get("agent_type") or ""))
+    # DSH prepares this brief before the child receives its first step. A preset
+    # alone cannot prove which PR material reached the reviewer.
+    if not host.dsh():
+        mergecheck.note_a_review(ctx, str(event.raw.get("agent_type") or ""))
 
+    # DSH gives the child its own session id. Read the creator's material
+    # for this brief only; never register or operate on its behalf.
+    harness = str(event.raw.get("session_id") or "")
+    creator = event.session_id
+    if host.dsh() and event.raw.get("parent_session_id"):
+        from claude_bestpractice import sessions
+
+        harness = str(event.raw["parent_session_id"])
+        records = [r for r in sessions.load_all(ctx) if r.pid_trust == sessions.PID_TRUST_DSH
+                   and hookio.harness_of(r.session_id, r.worktree) == harness]
+        creator = max(records, key=lambda r: r.heartbeat_at).session_id if records else ""
     parts = [knowledge.subagent_brief(ctx, max_chars=BRIEF_CHAR_BUDGET)]
     try:
-        parts.append(the_card_it_works_under(ctx, event.session_id))
+        parts.append(the_card_it_works_under(ctx, creator) if creator else "")
     except Exception:  # noqa: BLE001 - the card is a hint; never fail a spawn over one
         pass
     # Before the map, which the fence cuts first when the brief runs over: what was asked is
@@ -104,8 +118,7 @@ def main() -> None:
     if hears_the_founder(ctx, str(event.raw.get("agent_type") or "")):
         from claude_bestpractice import verbatim
 
-        parts.append(verbatim.for_an_agent(ctx, str(event.raw.get("session_id") or ""),
-                                           WORDS_CHARS))
+        parts.append(verbatim.for_an_agent(ctx, harness, WORDS_CHARS))
 
     # The map for the subagent's own task is added by the hooks module when it is spawned,
     # where its prompt is known (`repomap.for_a_task`). This event carries neither the prompt

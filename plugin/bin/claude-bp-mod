@@ -35,15 +35,14 @@ from claude_bestpractice import upgrade as _upgrade  # noqa: E402
 
 _upgrade.handover(Path(__file__))
 
-from claude_bestpractice import board, config, hookio, outputs, repomap, rulescope, skilluse  # noqa: E402
-from claude_bestpractice.gitctx import GitError, resolve  # noqa: E402
+from claude_bestpractice import board, config, hookio, host, outputs, repomap, rulescope, skilluse  # noqa: E402
 
 
 def _repository(cwd: str):
     """The repository `cwd` is in, or None outside every one."""
     try:
-        return resolve(cwd or os.getcwd())
-    except (GitError, OSError):
+        return hookio.repo(cwd or os.getcwd())
+    except (hookio.NotApplicable, OSError):
         return None
 
 
@@ -51,7 +50,8 @@ def _settings(ctx) -> dict:
     """Which of the module's behaviours the founder has left on here, and the subagent floor."""
     cfg = config.load(ctx) if ctx is not None else config.Config()
     on = ctx is None or config.enforcing(ctx)[0]
-    return {"enabled": bool(on), "compress_output": bool(on and cfg.compress_output),
+    return {**({"enforcing": bool(ctx is not None and on)} if host.dsh() else {}),
+            "enabled": bool(on), "compress_output": bool(on and cfg.compress_output),
             "route_search": bool(on and cfg.route_search),
             "subagent_min_model": str(cfg.subagent_min_model or "") if on else ""}
 
@@ -65,6 +65,20 @@ def _answer(asked: str, request: dict) -> dict:
     if asked == "settings":
         return settings
     if not settings["enabled"]:
+        return {}
+    if asked == "worktree-observed" and host.dsh() and ctx is not None:
+        # Observe only the caller's new checkout, never a child/parent at a
+        # path in a tool result. Git supplies the branch and conservative baseline.
+        # No managed-tree record: the adapter didn't create it and mustn't remove it.
+        from claude_bestpractice import sessions
+
+        path = request.get("path")
+        if (harness and harness == host.chat_id() and ctx.is_worktree and path
+                and Path(path).resolve() == Path(cwd).resolve() == Path.cwd().resolve()
+                == ctx.worktree_root.resolve()):
+            mine = hookio.compose_session_id(harness, cwd)
+            sessions.own_record(ctx, mine)
+            sessions.touch(ctx, mine, branch=ctx.branch)
         return {}
     if asked == "digest":
         mine = hookio.compose_session_id(harness, cwd or os.getcwd()) if harness else ""

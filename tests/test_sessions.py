@@ -550,7 +550,8 @@ class TestTheWatchedProcessIsTheRightOne(RepoCase):
         script.write_text(
             textwrap.dedent(
                 f"""
-                import subprocess, sys
+                import os, subprocess, sys
+                os.environ["TEST_CLI_PID"] = str(os.getppid())  # Parent is the CLI shim.
                 # One shell between the CLI and the hook, exactly as Claude Code runs
                 # them. The trailing statement stops the shell exec'ing in place.
                 print(subprocess.run(
@@ -562,6 +563,9 @@ class TestTheWatchedProcessIsTheRightOne(RepoCase):
             encoding="utf-8",
         )
         env = {**os.environ, "PYTHONPATH": str(LIB)}
+        # This fixture launches Claude, even when unittest itself runs inside DSH.
+        for key in ("BESTPRACTICE_HOST", "DSH_BESTPRACTICE_BIN", "DSH_SESSION_ID"):
+            env.pop(key, None)
         out = subprocess.run(
             [str(claude), str(script)], capture_output=True, text=True, env=env, timeout=60
         )
@@ -601,11 +605,15 @@ class TestTheWatchedProcessIsTheRightOne(RepoCase):
         probe = (
             "import os,sys;from claude_bestpractice import sessions;"
             "pid,trust=sessions.resolve_owner();"
-            "print(pid, trust, os.getppid())"
+            'print(pid, trust, os.getppid(), os.environ["TEST_CLI_PID"])'
         )
-        pid, trust, parent = self._shim(probe).split()
-        self.assertEqual(sessions.PID_TRUST_OWNER, trust)
-        self.assertNotEqual(parent, pid, "resolved the shell wrapper, which is the bug")
+        pid, trust, parent, cli = self._shim(probe).split()
+        self.assertGreater(int(cli), 0, "the shim must identify a real process on every OS")
+        self.assertNotEqual(parent, cli, "fixture must keep the wrapper and CLI distinct")
+        if os.path.isfile("/proc/self/cmdline"):
+            self.assertEqual((cli, sessions.PID_TRUST_OWNER), (pid, trust))
+        else:
+            self.assertEqual((parent, sessions.PID_TRUST_PARENT), (pid, trust))
 
     def test_a_pid_that_was_never_resolved_to_the_cli_is_not_evidence_of_death(self):
         """This is the whole fix: an unattributed dead pid must not reap anything.

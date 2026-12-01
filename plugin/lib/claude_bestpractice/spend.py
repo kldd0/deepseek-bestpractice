@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import store
+from . import host, store
 from .gitctx import GitContext
 
 READ, WRITE_5M, WRITE_1H, FRESH, OUT = 0.1, 1.25, 2.0, 1.0, 5.0
@@ -378,6 +378,8 @@ def _projects(ctx: GitContext, home: Path | None, everywhere: bool) -> list[Path
     project's with `everywhere`."""
     from . import worktree
 
+    if host.dsh():
+        return []
     base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (home or Path.home()) / ".claude")
     key = re.sub(r"[^A-Za-z0-9]", "-", worktree.main_checkout(ctx).as_posix())
     try:
@@ -400,6 +402,8 @@ def weekly_line(ctx: GitContext, home: Path | None = None) -> str:
     about a second for a week of them, and never a call to the model. Empty the rest of the
     week and where there is nothing to read.
     """
+    if host.dsh():
+        return ""
     path = week_file(home)
     now = time.time()
     # Claimed before the scan, so starts at the same moment do not each scan and each say it,
@@ -457,6 +461,8 @@ def ceiling_in_effect(ctx: GitContext, home: Path | None = None,
     `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` then compacts at that share of it: the founder's 60 of a
     million was reported as a million, when their sessions compact at 600k.
     """
+    if host.dsh():
+        return 0, ""
     named = os.environ.get("CLAUDE_CONFIG_DIR")
     user = Path(named) / "settings.json" if named else (home or Path.home()) / ".claude" / "settings.json"
     settings = ([ctx.worktree_root / ".claude" / "settings.local.json",

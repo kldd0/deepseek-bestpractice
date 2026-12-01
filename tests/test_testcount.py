@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from helpers import RepoCase
@@ -552,14 +553,23 @@ class TestAGoEnvFileCannotNarrowTheRun(RepoCase):
         self.write("calc.go", CALC_GO)
         self.write("calc_test.go", CALC_GO_TESTS)
         self.commit("a go module and its three tests")
-        env = {**os.environ, "XDG_CONFIG_HOME": str(self.tmp / "config")}
+        # Darwin uses HOME/Library rather than XDG_CONFIG_HOME. Verify the actual
+        # destination before allowing go env -w to write anything on the machine.
+        home = self.tmp / "home"
+        home.mkdir()
+        env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home),
+               "APPDATA": str(home / "AppData"), "XDG_CONFIG_HOME": str(home / "config"),
+               "GOCACHE": str(self.tmp / "go-cache")}
         env.pop("GOFLAGS", None)
         env.pop("GOENV", None)
+        goenv = Path(subprocess.check_output(["go", "env", "GOENV"], cwd=self.repo,
+                                             env=env, text=True).strip())
+        self.assertIn(home.resolve(), goenv.resolve().parents)
 
         self.write("calc.go", CALC_GO.replace("return a * b", "return a + b"))
         subprocess.run(["go", "env", "-w", "GOFLAGS=-run=TestAdd|TestSub"], cwd=str(self.repo),
                        env=env, check=True, capture_output=True, timeout=120)
-        written = (self.tmp / "config" / "go" / "env").read_text(encoding="utf-8")
+        written = goenv.read_text(encoding="utf-8")
         self.assertIn("-run=TestAdd", written, "precondition: go env -w wrote its file")
 
         proc = self.run_hook("evidence-gate", {"session_id": "s1", "hook_event_name": "Stop",

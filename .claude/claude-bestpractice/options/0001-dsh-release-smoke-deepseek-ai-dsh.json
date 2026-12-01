@@ -1,0 +1,31 @@
+{
+  "chosen": "dsh",
+  "metrics": [
+    "real-dispatch-modes",
+    "no-extra-CI-package"
+  ],
+  "options": [
+    {
+      "name": "dsh",
+      "note": "",
+      "scores": {
+        "no-extra-CI-package": 0.0,
+        "real-dispatch-modes": 2.0
+      }
+    },
+    {
+      "name": "stdlib",
+      "note": "",
+      "scores": {
+        "no-extra-CI-package": 1.0,
+        "real-dispatch-modes": 0.0
+      }
+    }
+  ],
+  "problem": "DSH release smoke: @deepseek-ai/dsh@0.2.2-rc.5 или stdlib без хоста",
+  "recorded_at": 1795991804.277417,
+  "subjects": [
+    ".github/actions/setup-dsh/action.yml"
+  ],
+  "why": "Обязательный smoke проверяет два реальных режима Harness: native и PTC. Stdlib без хоста не исполняет ни один. Цена выбора — один прямой пакет в CI плюс его транзитивные зависимости; production-зависимостей в плагин не добавляется. rc.5 — часть версии, не второй пакет."
+}

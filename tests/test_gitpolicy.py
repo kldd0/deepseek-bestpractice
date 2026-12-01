@@ -369,7 +369,7 @@ class TestTheRuleIsAboutTheTargetNotTheSession(PolicyCase):
             "SQL\n"
             "ssh root@H 'psql' < /tmp/scratch/t.sql 2>&1 | tail -28"
         )
-        self.assertEqual(["/tmp/scratch/t.sql"], write_targets(command, self.repo))
+        self.assertEqual([str(Path("/tmp/scratch/t.sql").resolve())], write_targets(command, self.repo))
 
     def test_a_relative_redirect_is_resolved_where_the_shell_would(self):
         """`cd /tmp/x && printf > a.py` writes /tmp/x/a.py, not <repo>/a.py.
@@ -443,7 +443,7 @@ class TestAPackageNameIsNotAPath(PolicyCase):
             ("git rm secrets.env", "secrets.env"),
             ("git mv a.py b.py", "b.py"),
         ):
-            want = expected if expected.startswith("/") else str(self.repo / expected)
+            want = str((self.repo / expected).resolve())
             self.assertIn(want, write_targets(command, self.repo), command)
 
     def test_an_operator_is_not_a_redirect(self):
@@ -585,7 +585,7 @@ class TestTheScannerFollowsTheShellIntoEverySegment(PolicyCase):
 
     def test_an_interpreter_writes_where_the_shell_is_standing(self):
         self.assertEqual(
-            ["/tmp/scratch/out.txt"],
+            [str(Path("/tmp/scratch/out.txt").resolve())],
             write_targets(
                 "cd /tmp/scratch && python3 -c \"open('out.txt','w').write('x')\"",
                 self.repo,
@@ -598,7 +598,7 @@ class TestTheScannerFollowsTheShellIntoEverySegment(PolicyCase):
             ("( cd /tmp/scratch && cp a.txt b.txt )", "/tmp/scratch/b.txt"),
             ("(cd /tmp/scratch && python3 -c \"open('o.txt','w')\")", "/tmp/scratch/o.txt"),
         ):
-            self.assertIn(expected, write_targets(command, self.repo), command)
+            self.assertIn(str(Path(expected).resolve()), write_targets(command, self.repo), command)
 
     def test_a_home_relative_cd_is_expanded_rather_than_appended(self):
         """`here / "~/x"` is `<here>/~/x` and `.expanduser()` does not touch it, so the
@@ -670,7 +670,7 @@ class TestAPathAVariableHoldsIsWhereItPoints(PolicyCase):
             (f"SP={self.SCRATCH}; python3 -c \"open('$SP/o.txt','w')\"", "o.txt"),
         ):
             with self.subTest(command=command):
-                self.assertEqual([f"{self.SCRATCH}/{written}"],
+                self.assertEqual([str((Path(self.SCRATCH) / written).resolve())],
                                  write_targets(command, self.repo / "backend"))
 
     def test_one_it_did_not_set_is_no_path_of_this_repository(self):

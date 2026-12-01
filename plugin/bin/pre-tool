@@ -33,7 +33,7 @@ import json  # noqa: E402
 import re  # noqa: E402
 import shlex  # noqa: E402
 
-from claude_bestpractice import ci, config, evidence, founder, freeze, gitpolicy, hookio, inbox, mergecheck, plan, pullrequest, redact, rulescope, search, servers, sessions, shellcmd, stage, store, subagents, vouch, worktree  # noqa: E402
+from claude_bestpractice import ci, config, evidence, founder, freeze, gitpolicy, hookio, host, inbox, mergecheck, plan, pullrequest, redact, rulescope, search, servers, sessions, shellcmd, stage, store, subagents, vouch, worktree  # noqa: E402
 from claude_bestpractice.gitctx import GitError, resolve  # noqa: E402
 
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
@@ -355,6 +355,8 @@ def _disables_the_plugin(ctx, path: Path, content: str) -> bool:
 
     In this tree or in the main checkout, which is where every tree reads the switch from.
     """
+    if host.dsh():
+        return False
     rels = _relative_in(path, ctx.worktree_root, config.founders_tree(ctx))
     if not set(rels) & set(config.PROJECT_SETTINGS) or config.disabled_for_project(ctx):
         return False
@@ -1834,7 +1836,8 @@ def main() -> None:
         asked = founder.questions_asked(event.tool_input)
         if asked > founder.MOST_QUESTIONS:
             hookio.deny_tool(founder.too_many_questions_refusal(asked) + REFUSAL_IS_YOURS)
-        founder.asked_without_answers(ctx, str(event.raw.get("tool_use_id") or ""))
+        if not host.dsh():
+            founder.asked_without_answers(ctx, str(event.raw.get("tool_use_id") or ""))
         hookio.emit_silent()
 
     # And a prompt handed to another `claude` on a shell line is such a turn too: the child's
@@ -1954,7 +1957,15 @@ def main() -> None:
     if event.tool_name in subagents.SPAWN_TOOLS:
         named = str(ti.get("model") or "")
         kind = str(ti.get("subagent_type") or "")
-        if not subagents.names_a_tier(named) and not subagents.is_a_fork(kind):
+        if host.dsh() and not subagents.is_a_fork(kind):
+            # The Host validates its available provider/model pairs. An explicit DSH
+            # route is a choice, not a Claude tier. No Claude agent role is loaded.
+            if not kind.startswith("bestpractice:"):
+                kind = ""
+            if not (isinstance(ti.get("model"), str) and named.strip()
+                    and isinstance(ti.get("provider"), str) and ti["provider"].strip()):
+                deny(ctx, rec, "Choose an explicit provider and model from list_subagent_models.")
+        elif not subagents.names_a_tier(named) and not subagents.is_a_fork(kind):
             pinned = subagents.pinned_tier(ctx, kind)
             if not subagents.names_a_tier(pinned):
                 deny(ctx, rec, subagents.tier_refusal(kind, pinned))
@@ -2146,6 +2157,11 @@ def main() -> None:
             # `cd` left the shell in, under an identity this chat never started a session as.
             merge: dict = {"named": named, "number": ours, "session": event.session_id}
             if gated is None:
+                if config.load(here).verification_mode == "github":
+                    deny(ctx, rec, "GitHub verification needs a registered target PR in its own "
+                         "checkout; no hosted proof or head pin can be checked for this target. "
+                         "Open/register the PR from its branch with claude-bp-ship --pr, then "
+                         "merge with --match-head-commit on the verified SHA.")
                 # Somebody else's pull request: nothing checked here is about it (#135).
                 # Still taken off what the word covers, once it has merged.
                 merge["cover"] = pullrequest.bind(ctx, named, cover)
@@ -2166,7 +2182,7 @@ def main() -> None:
                 # checks on GitHub, its base, the word against its diff, its size and places,
                 # its migrations (decision 0120).
                 judged = mergecheck.judge(here, gated, base, pr_branch, event.session_id,
-                                          event.transcript_path)
+                                          event.transcript_path, command)
                 problems += judged.problems
                 # What the founder's status line says of it, as it stands now (#309).
                 pullrequest.refresh_blockers(here, pr_branch, problems)
@@ -2252,7 +2268,7 @@ def main() -> None:
     # Approved only for a working tree of THIS repository — anywhere else this stays
     # silent and the normal permission flow decides, because vouching for a directory
     # this plugin knows nothing about is not the gate's to do.
-    if event.tool_name == "EnterWorktree" and cfg.require_worktree:
+    if not host.dsh() and event.tool_name == "EnterWorktree" and cfg.require_worktree:
         target = _resolve(session_cwd, str(ti.get("path") or "")) if ti.get("path") else None
         # Any working tree of this repository, asked directly. This used to lean on
         # `foreign_tree` returning non-None to mean "a tree of ours", which stopped being
@@ -2465,6 +2481,8 @@ def main() -> None:
         # alone: removed from inside, either strands it there (#271). Asked only of a tree
         # the line removes, because who stands where is a read of every session's record.
         removals = worktree_removals(str(ti.get("command", "")), session_cwd)
+        if host.dsh() and any(path.resolve() == ctx.worktree_root.resolve() for path in removals):
+            deny(ctx, rec, "Leave this worktree in DSH before removing the active checkout.")
         # Said before, never done, whoever removes it: the gate's removal ended this chat's
         # background `ssh` waits with exit code 144, and git's own takes the directory from
         # under them (#310). A session's process keeps its tree until it ends.

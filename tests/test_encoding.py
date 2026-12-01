@@ -12,6 +12,7 @@ UTF-8, and strict is the wrong setting for every one.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -30,8 +31,30 @@ class TestUndecodableFilenames(RepoCase):
     def make_it(self) -> None:
         if os.name == "nt":
             self.skipTest("a Windows filename is UTF-16 and cannot carry an undecodable byte")
-        path = os.path.join(str(self.repo), LATIN1_NAME)
-        os.close(os.open(path, os.O_CREAT | os.O_WRONLY))
+        try:
+            self.create_inode()
+        except OSError as error:
+            if error.errno != errno.EILSEQ:
+                raise
+            self.stage_byte_name()
+
+    def create_inode(self) -> None:
+        os.close(os.open(self.repo / LATIN1_NAME, os.O_CREAT | os.O_WRONLY, 0o600))
+
+    def stage_byte_name(self) -> None:
+        # Git can track this file even when the worktree cannot represent its name.
+        blob = subprocess.check_output(["git", "hash-object", "-w", "--stdin"],
+                                       cwd=self.repo, input=LATIN1_SOURCE).strip()
+        entry = b"100644 " + blob + b"\t" + os.fsencode(LATIN1_NAME) + b"\0"
+        subprocess.run(["git", "update-index", "-z", "--index-info"], cwd=self.repo,
+                       input=entry, check=True)
+
+    @unittest.skipIf(os.name == "nt", "os.fsdecode does not represent this POSIX name on Windows")
+    def test_git_index_preserves_name_when_checkout_cannot(self):
+        from claude_bestpractice import gitctx
+
+        self.stage_byte_name()
+        self.assertEqual([LATIN1_NAME], gitctx.changed_files(self.ctx()))
 
     def test_git_output_round_trips_to_a_file_that_opens(self):
         """surrogateescape, not replace. The difference is whether the path still works.
@@ -42,7 +65,14 @@ class TestUndecodableFilenames(RepoCase):
         """
         from claude_bestpractice import gitctx
 
-        self.make_it()
+        if os.name == "nt":
+            self.skipTest("Windows names files in UTF-16")
+        try:
+            self.create_inode()
+        except OSError as error:
+            if error.errno != errno.EILSEQ:
+                raise
+            self.skipTest("the fixture filesystem rejected the non-UTF-8 filename")
         changed = gitctx.changed_files(self.ctx())
         self.assertEqual(len(changed), 1, changed)
         self.assertTrue(

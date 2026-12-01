@@ -166,6 +166,13 @@ class TestTheGateDemandsIt(RepoCase):
         self.commit()
         self.run_hook("session-start", {"session_id": "s1", "hook_event_name": "SessionStart"})
 
+    def test_npm_engine_prereleases_are_not_packages(self):
+        from claude_bestpractice import options
+
+        self.write("package.json", json.dumps({"engines": {"dsh": ">=0.2.2-rc.5 <0.3.0"},
+                                               "dependencies": {"@example/runtime": "^1.0.0"}}))
+        self.assertEqual(["@example/runtime"], options.new_dependencies(self.ctx(), ["package.json"], "HEAD"))
+
     def test_adding_a_dependency_without_comparing_is_refused(self):
         self.start_with_manifest({"express": "^4.18"})
         self.write("package.json", json.dumps({"name": "app", "dependencies": {"express": "^4.18", "redis": "^4.0"}}))

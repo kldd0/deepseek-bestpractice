@@ -46,6 +46,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -561,14 +562,53 @@ def run_bounded(argv: list[str], where: Path, env: dict[str, str],
     deadline = time.monotonic() + limit
     with _a_place(places, cpus, limit, deadline) as place, \
             tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        launch = dict(cwd=str(where), stdout=out, stderr=err, env=env, start_new_session=True)
+        if os.name == "posix" and (os.environ.get("BESTPRACTICE_HOST") == "dsh" or
+                                   os.environ.get("DSH_WITNESS_LEASED") == "1"):
+            # Nested witnesses may clear the host identity; supervision is its own
+            # property and follows this suite, never the hook's process environment.
+            launch["env"] = {**env, "DSH_WITNESS_LEASED": "1"}
+            code = _leased_run(argv, launch, cpus, place, limit, deadline)
+        else:
+            with _at_most(cpus, place):
+                proc = subprocess.Popen(argv, **launch)
+            try:
+                _wait(proc, limit, deadline)
+            finally:
+                _end(proc)
+            code = proc.returncode
+        return subprocess.CompletedProcess(argv, code, _read(out), _read(err))
+
+
+def _leased_run(argv: list[str], launch: dict, cpus: int, place: int, limit: float,
+                deadline: float) -> int:
+    # The bridge can kill this hook without running its finally. Only the hook
+    # holds the writing end: the detached supervisor receives EOF even on SIGKILL.
+    helper = Path(__file__).resolve().with_name("_leased_exec.py")
+    with tempfile.TemporaryFile() as result:
+        fd = result.fileno()
         with _at_most(cpus, place):
-            proc = subprocess.Popen(argv, cwd=str(where), stdout=out, stderr=err, env=env,
-                                    start_new_session=True)
+            owner = subprocess.Popen([sys.executable, "-I", "-S", "-B", str(helper), str(fd), *argv],
+                                     stdin=subprocess.PIPE, pass_fds=(fd,), **launch)
         try:
-            _wait(proc, limit, deadline)
+            _wait(owner, limit, deadline)
         finally:
-            _end(proc)
-        return subprocess.CompletedProcess(argv, proc.returncode, _read(out), _read(err))
+            interrupted = isinstance(sys.exc_info()[1], (RanOutOfTime, FounderSpoke))
+            owner.stdin.close()
+            try:
+                owner.wait(timeout=2)
+            except subprocess.TimeoutExpired as exc:
+                # Never kill the sole owner of a runner that may be stuck in the
+                # kernel. Its lease is closed; it must finish reaping, not the hook.
+                if not interrupted:
+                    raise OSError("witness supervisor did not drain its group in time") from exc
+        reported = _read(result)
+        if owner.returncode != 0 or not reported:
+            raise OSError("witness supervisor failed")
+        code, error = json.loads(reported)
+        if error is not None:
+            raise OSError(error, os.strerror(error), argv[0])
+        return code
 
 
 def _wait(proc: subprocess.Popen, limit: float, deadline: float | None = None) -> None:

@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.25.0
+
+- Added an explicit, founder-owned GitHub verification mode. It leaves local test history intact, never records a local pass from CI, and conditions merging on trusted Actions evidence for the exact PR head. Local verification remains the default.
+
+- Added the DeepSeek Harness host adapter. The project configuration, two storage tiers, gate decisions, evidence formats and CLI stay in the shared Python core; no conversion is required to open an existing repository. DSH runs hooks using the calling session’s sandbox, not the Host’s unrestricted shell. DSH does not update Claude Code, import its permission grants, or rewrite its global settings. See [DSH compatibility and verification](docs/DSH.md) before enabling the bundle.
+
 ## v2.24.1
 
 - **`bestpractice:web-researcher` takes any web-only work**: one question, a fact-check of

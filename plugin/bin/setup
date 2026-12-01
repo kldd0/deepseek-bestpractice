@@ -25,13 +25,29 @@ from claude_bestpractice import upgrade as _upgrade  # noqa: E402
 
 _upgrade.handover(Path(__file__))
 
-from claude_bestpractice import ci, config, hookio, onboard, plan, policy, stage, store  # noqa: E402
+from claude_bestpractice import ci, config, hookio, host, onboard, plan, policy, stage, store  # noqa: E402
 from claude_bestpractice.gitctx import resolve  # noqa: E402
+
+
+def setup_directory(event: hookio.HookEvent) -> str:
+    """A queued DSH initializer may run after its session has moved to another repository."""
+    cwd = event.cwd or os.getcwd()
+    if host.dsh() or event.raw.get("dsh_setup") is True:
+        # A queued DSH setup must not select its target from stale stdin.
+        try:
+            matches = os.path.isabs(event.cwd) and os.path.samefile(event.cwd, ".")
+        except (OSError, ValueError):
+            matches = False
+        if not matches:
+            hookio.block("/bp-setup: working directory changed or unavailable; nothing initialized. "
+                         "Run /bp-setup again in the intended directory.")
+        cwd = os.getcwd()
+    return cwd
 
 
 def main() -> None:
     event = hookio.read_event()
-    ctx = hookio.repo(event.cwd or os.getcwd())
+    ctx = hookio.repo(setup_directory(event))
 
     store.ensure_dir(store.tier_b(ctx))
     for state in plan.STATES:
@@ -52,18 +68,23 @@ def main() -> None:
     # else too. Facts about this repository only — never a grant — so this cannot widen
     # what may proceed unattended, and the founder's own rules are carried through
     # untouched (#113).
-    written_policy = policy.apply(ctx, config.load(ctx).test_command)
+    dsh = host.dsh()
+    written_policy = policy.Delta() if dsh else policy.apply(ctx, config.load(ctx).test_command)
 
-    lines = [f"claude-bestpractice is set up. Detected stage: {resolved}."]
+    name = "DeepSeek Bestpractice" if dsh else "claude-bestpractice"
+    lines = [f"{name} is set up. Detected stage: {resolved}."]
     if hook_installed:
         # `github` switches a workflow gated on CLAUDE_BESTPRACTICE_CI and writes none, so it
         # is named only where there is one to switch — offered everywhere as the way "to add
         # hosted CI", it refused with "no .github/workflows/check.yml in this repository".
-        hosted = ("; `claude-bp-ci github` switches the hosted run on"
-                  if ci.workflow_state(ctx) == "gated" else "")
-        lines.append(
-            f"Checks now run locally before every push (`claude-bp-ci status` to see{hosted})."
-        )
+        if dsh:
+            lines.append("Checks now run locally before every push.")
+        else:
+            hosted = ("; `claude-bp-ci github` switches the hosted run on"
+                      if ci.workflow_state(ctx) == "gated" else "")
+            lines.append(
+                f"Checks now run locally before every push (`claude-bp-ci status` to see{hosted})."
+            )
         # `hook_note` was computed and thrown away, so displacing the founder's own
         # pre-push hook — husky's, lefthook's — happened without a word. It chains
         # correctly now, but chaining silently is still the wrong half of the fix: the
@@ -90,7 +111,8 @@ def main() -> None:
             + "; ".join(gaps)
             + ". Ask the user for them when it is relevant, do not guess."
         )
-    lines.append("Run `claude-bp status` to see everything at once.")
+    status = "/bp-status" if dsh else "claude-bp status"
+    lines.append(f"Run `{status}` to see everything at once.")
 
     hookio.emit_context("Setup", "\n".join(lines), limit=1_500)
 

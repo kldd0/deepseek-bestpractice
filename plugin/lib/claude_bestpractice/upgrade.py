@@ -27,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import MARKETPLACE, PLUGIN, __version__
+from . import MARKETPLACE, PLUGIN, __version__, host
 
 # `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/`, written by the CLI. Matched
 # rather than assumed: a checkout has a parent directory too, and it is not a version.
@@ -106,6 +106,8 @@ def superseded_by(root: Path | None = None) -> str | None:
     for the chat waits for a new chat or a `/reload-plugins` they type (decision 0102), and
     this is the only thing that can tell them so.
     """
+    if host.dsh():
+        return None
     root = root or install_root()
     if root is None or not _VERSION_DIR.match(root.name):
         return None
@@ -176,7 +178,7 @@ def _handover_target(script: Path) -> tuple[Path, Path, Path] | None:
     """(the copy `script` is in, the newest installed copy, its namesake of `script`), or None
     where nothing is to be handed over: already handed over, switched off, a checkout, the
     newest copy, or a newer copy without that command."""
-    if os.environ.get(LOADED_FROM) or os.environ.get(NO_HANDOVER) == "1":
+    if host.dsh() or os.environ.get(LOADED_FROM) or os.environ.get(NO_HANDOVER) == "1":
         return None
     loaded = install_root(script.resolve())
     newer = newest_install(loaded) if loaded else None
@@ -214,6 +216,8 @@ def newer_in_the_cache(home: Path | None = None) -> str | None:
 
     Offline by construction: it reads directories the CLI already wrote.
     """
+    if host.dsh():
+        return None
     root = (home or Path.home()) / CACHE
     try:
         # The glob does the filtering that a name check used to: whichever marketplace it
@@ -243,6 +247,8 @@ def stale_line(root: Path | None = None, home: Path | None = None) -> str:
     rest of the CLI's cache, which is the only thing that can see a newer version when
     this copy is a git checkout and has no version directory to have siblings in.
     """
+    if host.dsh():
+        return ""
     loaded = loaded_version()
     if loaded:
         return (

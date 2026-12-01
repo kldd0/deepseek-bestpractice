@@ -38,7 +38,7 @@ from claude_bestpractice import upgrade as _upgrade  # noqa: E402
 
 _upgrade.handover(Path(__file__))
 
-from claude_bestpractice import __version__, config, hookio  # noqa: E402
+from claude_bestpractice import __version__, config, hookio, host  # noqa: E402
 
 GREEN = "\033[32m" if sys.stdout.isatty() else ""
 RED = "\033[31m" if sys.stdout.isatty() else ""
@@ -718,9 +718,9 @@ def _refused_a_sweep(repo: Path) -> str:
     from claude_bestpractice.gitctx import resolve
 
     ctx = resolve(repo)
-    sibling = hookio.compose_session_id("doctor-sibling", str(repo))
+    sibling = hookio.compose_session_id("doctor-sibling", str(ctx.worktree_root))
     sessions.register(ctx, sessions.SessionRecord(
-        session_id=sibling, pid=os.getpid(), worktree=repo.as_posix(), branch=ctx.branch,
+        session_id=sibling, pid=os.getpid(), worktree=ctx.worktree_root.as_posix(), branch=ctx.branch,
         baseline_commit="", started_at=time.time(), heartbeat_at=time.time(),
     ))
     sessions.acquire_lease(ctx, sibling, "theirs.py")
@@ -1673,6 +1673,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--version", action="version", version=__version__)
     parser.parse_args()
+    if host.dsh():
+        print("This doctor tests Claude Code hooks and settings, not DSH.", file=sys.stderr)
+        return 2
 
     print(f"{DIM}claude-bp doctor {__version__}{OFF}")
     print(f"{DIM}Proving gates by attempting known-bad actions, not by reading config.{OFF}\n")

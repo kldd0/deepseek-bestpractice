@@ -422,8 +422,10 @@ class TestTheShippedWorkflowIsOptIn(unittest.TestCase):
     def test_the_workflow_runs_the_same_gates_as_the_hook(self):
         """Two check surfaces that disagree is worse than one."""
         text = (REPO_ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
-        for target in ("make lint", "make docs", "make slop", "make test", "make doctor"):
-            self.assertIn(target, text, f"hosted CI does not run `{target}`")
+        commands = {line.strip().removeprefix("- ") for line in text.splitlines()}
+        for target in ("lint", "docs", "slop", "polyglot", "knowledge", "test-dsh", "smoke-dsh", "budget"):
+            self.assertIn(f"run: make {target}", commands)
+        self.assertIn("run: python tools/run_tests.py --partition ${{ matrix.shard }} 6 -j 2", commands)
 
     def test_ci_installs_nothing_the_plugin_could_import(self):
         """Narrowed from "installs nothing at all", and the narrowing is load-bearing.
