@@ -2132,21 +2132,7 @@ def main() -> None:
                     + " Passing checks mean the code works, not that the "
                     "work is wanted — and main deploys, so merging is a step towards "
                     "shipping it.\n"
-                    "  If their last message already says `+merge`, do not ask them for it "
-                    "again: it can reach you before it is recorded, so run the merge once "
-                    "more first.\n"
-                    "  Otherwise show them what changed and ask. When they are happy they "
-                    "say `+merge` — copy it exactly — typed in a message, or picked in an "
-                    "`AskUserQuestion` dialog as an option whose label is `+merge` and nothing "
-                    "else: either counts. It allows every pull request "
-                    "you have open, and every one you put in front of them since their last "
-                    "message, each once: named in the message they answer by its link, or "
-                    "by `#<number>` where it is on record here, looked at with `gh pr view`, "
-                    "or refused to them like this one; with none of either, the next merge. "
-                    "A question they answer names what it names the same way.\n"
-                    "  Their word is read from their own message, or from their own answer in "
-                    "the dialog: nothing you write can stand in for it, a question or an option "
-                    "they did not pick among it."
+                    + founder.merge_prompt_hint()
                 )
             gated = None if elsewhere else pullrequest.gated_by(here, number, current)
             # Held, and finished by `pr-opened` once the merge has run: PostToolUse fires only

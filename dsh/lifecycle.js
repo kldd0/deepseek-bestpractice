@@ -1,5 +1,5 @@
 import { humanPrompt } from './transcript.js'
-import { SOURCE, diagnostic, hookContext, lifecycleCalls, message, textOf, untilAbort, worktreeRecord } from './lifecycle-support.js'
+import { SOURCE, diagnostic, hookContext, lifecycleCalls, message, textOf, unboundMerge, untilAbort, worktreeRecord } from './lifecycle-support.js'
 import { stopLifecycle } from './lifecycle-stop.js'
 
 // This adapter is the global Host listener. State belongs to exact live Session/Agent
@@ -88,8 +88,13 @@ export function installLifecycle(ctx, bridge, pendingPauseWrites, review) {
       enqueue(state, async () => {
         const receipt = await untilAbort(bridge.promptAt(state.agent, event.seq), state.life.signal)
         if (receipt?.id !== msg.id || typeof receipt.text !== 'string' || !receipt.text) return
-        await state.call('prompt-capture', { hook_event_name: 'UserPromptSubmit',
+        const result = await state.call('prompt-capture', { hook_event_name: 'UserPromptSubmit',
           prompt_id: receipt.id, prompt: receipt.text }, { timeout: 15_000, expectedCwd })
+        if (unboundMerge(result) && !state.life.signal.aborted && sessions.get(session) === state &&
+            bridge.identity(state.agent).cwd === expectedCwd) {
+          diagnostic(ctx, 'prompt-capture', 'repo_unresolved')
+          state.agent.inject(message('Подтверждение получено, но не записано: текущий каталог сессии не привязан к Git-репозиторию. Откройте нужный репозиторий в этой сессии, проверьте PR и подтвердите заново.', 'UserPromptSubmit'))
+        }
       })
     } else if (event.type === 'subagent/catalog' && data.version === 3 && typeof data.label === 'string') {
       for (const [key, child] of state.children) {
