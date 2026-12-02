@@ -63,6 +63,25 @@ test('one startup per exact live agent; unknown or queued context is never found
   await f.dispose()
 })
 
+test('unbound merge produces a plugin notice only in the same live session and directory', async () => {
+  const marker = { code: 0, stdout: JSON.stringify({ approvalCapture: 'repo_unresolved', kind: 'merge' }) }
+  for (const end of ['same', 'moved', 'disposed', 'wrong-result']) {
+    let release
+    const f = fixture(async s => s === 'prompt-capture' ? new Promise(done => { release = done }) : ok)
+    const a = f.newAgent(), owner = user('capture', '+merge')
+    await f.start(a); f.prove(a, owner); f.splice(a, owner); await turn()
+    if (end === 'moved') a.cwd = '/other'
+    if (end === 'disposed') f.emit('agent/disposed', { agent: a })
+    release(end === 'wrong-result' ? { ...marker, code: 1 } : marker); await turn()
+    assert.equal(a.injections.length, end === 'same' ? 1 : 0)
+    if (end === 'same') {
+      assert.equal(a.injections[0].source.kind, 'deepseek-bestpractice')
+      assert.match(a.injections[0].content[0].text, /не записано/)
+    }
+    await f.dispose()
+  }
+})
+
 test('child task gets ranked brief but no founder capture, no root Stop or duplicate brief', async () => {
   const f = fixture(), a = f.newAgent('b', { origin: 'subagent', parentSession: 'creator', delegationDepth: 1 })
   await f.start(a)

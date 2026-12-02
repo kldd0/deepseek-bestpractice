@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import config, inbox, redact, store
+from . import config, host, inbox, redact, store
 from .gitctx import GitContext
 
 # Every word heard, from either door: its identity, when it was said, whose chat, what it
@@ -776,6 +776,31 @@ def _queued_by_the_founder(raw: bytes) -> bool:
 # One road for the word.
 
 
+def merge_prompt_hint() -> str:
+    """The owner-input channel differs by host; a DSH dialog does not attest its caller."""
+    if host.dsh():
+        return ("  Select the intended Git repository as the DSH session's working directory "
+                "(not just the Bash workdir). Show the owner the PRs there and ask them to type "
+                "a fresh `+merge` in a direct chat message. A DSH dialog cannot authorize a merge.")
+    return (
+        "  If their last message already says `+merge`, do not ask them for it "
+        "again: it can reach you before it is recorded, so run the merge once "
+        "more first.\n"
+        "  Otherwise show them what changed and ask. When they are happy they "
+        "say `+merge` — copy it exactly — typed in a message, or picked in an "
+        "`AskUserQuestion` dialog as an option whose label is `+merge` and nothing "
+        "else: either counts. It allows every pull request "
+        "you have open, and every one you put in front of them since their last "
+        "message, each once: named in the message they answer by its link, or "
+        "by `#<number>` where it is on record here, looked at with `gh pr view`, "
+        "or refused to them like this one; with none of either, the next merge. "
+        "A question they answer names what it names the same way.\n"
+        "  Their word is read from their own message, or from their own answer in "
+        "the dialog: nothing you write can stand in for it, a question or an option "
+        "they did not pick among it."
+    )
+
+
 def heard(ctx: GitContext, approvals: dict[str, str], session_id: str, *, at: float,
           ident: str = "", source: str = "prompt") -> None:
     """Record the founder's word, said at `at` in the chat `session_id` belongs to.
@@ -813,6 +838,11 @@ def catch_up(ctx: GitContext, session_id: str, transcript_path: str) -> None:
     it runs where a gate is about to refuse, and a failure here leaves the refusal standing.
     """
     words = said(transcript_path)
+    if host.dsh():
+        # DSH captures both idle and busy owner insertions live. A later tool's repo is
+        # not evidence of where a merge approval was given; never recover that grant.
+        words = [Word(w.ident, w.at, remaining) for w in words
+                 if (remaining := {k: v for k, v in w.approvals.items() if k != config.APPROVE_MERGE})]
     if not words:
         return
     try:

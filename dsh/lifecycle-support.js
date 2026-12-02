@@ -27,6 +27,14 @@ export function hookContext(result, hook) {
   } catch { return '' }
 }
 
+export function unboundMerge(result) {
+  if (result?.code !== 0 || typeof result.stdout !== 'string' || result.stdout.length > 128) return false
+  try {
+    const notice = JSON.parse(result.stdout)
+    return notice?.approvalCapture === 'repo_unresolved' && notice.kind === 'merge' && Object.keys(notice).length === 2
+  } catch { return false }
+}
+
 export function diagnostic(ctx, hook, why) {
   // No child output, paths, prompts or credentials in deployment logs.
   ctx.logger?.warn?.(`deepseek-bestpractice: ${hook}: ${why}`)

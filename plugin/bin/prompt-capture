@@ -15,6 +15,7 @@ forward scored 41% worse by collapsing exactly the constraints that carry weight
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import sys
@@ -29,9 +30,9 @@ from claude_bestpractice import upgrade as _upgrade  # noqa: E402
 
 _upgrade.handover(Path(__file__))
 
-from claude_bestpractice import config, founder, hookio, pullrequest, redact, sessions  # noqa: E402
+from claude_bestpractice import config, founder, hookio, host, pullrequest, redact, sessions  # noqa: E402
 from claude_bestpractice.founder import strip_envelopes  # noqa: E402
-from claude_bestpractice.gitctx import resolve  # noqa: E402
+from claude_bestpractice.gitctx import GitContext, resolve  # noqa: E402
 from claude_bestpractice.statements import (  # noqa: E402
     is_harness_block,
     is_pasted_output,
@@ -85,11 +86,24 @@ def extract_paths(text: str, root: Path) -> list[str]:
     return sorted(set(found))
 
 
+def capture_context(event: hookio.HookEvent, approvals: dict[str, str]) -> tuple[hookio.HookEvent, GitContext]:
+    """Only a live DSH merge is placed strictly at insertion, never by a project fallback."""
+    if not host.dsh() or config.APPROVE_MERGE not in approvals:
+        placed = hookio.placed(event)
+        return placed, hookio.repo(placed.place)
+    try:
+        if not os.path.isabs(event.cwd):
+            raise hookio.NotApplicable("no session directory")
+        return event, hookio.repo(event.cwd)
+    except hookio.NotApplicable:
+        print(json.dumps({"approvalCapture": "repo_unresolved", "kind": "merge"}))
+        raise SystemExit(hookio.OK)
+
+
 def main() -> None:
-    # Placed as pre-tool places a call: the founder's `+merge`, typed while the shell stood
-    # outside the repository, was dropped here and refused there.
-    event = hookio.placed(hookio.read_event())
-    ctx = hookio.repo(event.place)
+    event = hookio.read_event()
+    approvals = founder.approvals_said(event.prompt)
+    event, ctx = capture_context(event, approvals)
 
     # Claude Code's `/goal` arrives as typed. Its condition is the instruction and the
     # command is not; `/goal clear` and `/goal` alone instruct nothing and change nothing.
@@ -127,7 +141,6 @@ def main() -> None:
         # gives this prompt, so that a gate reading the transcript later knows this one was
         # heard already (`founder.catch_up`).
         said = time.time()
-        approvals = founder.approvals_said(event.prompt or "")
         if config.APPROVE_MERGE in approvals:
             # The founder's previous message may be one they sent while the session worked,
             # which no hook heard: what the chat showed before it is not this word's (#276).
